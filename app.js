@@ -68,7 +68,7 @@
     return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null;
   };
 
-  const APP_VERSION = "2026-12-01 (capa pela câmera do site)";
+  const APP_VERSION = "2026-12-01b (capa pela câmera do site)";
   // Datas locais no formato aaaa-mm-dd
   const pad = n => String(n).padStart(2, "0");
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
@@ -1499,9 +1499,12 @@
   // ---------- Foto da capa pela câmera dentro do site ----------
   // Abrir o app de câmera do celular faz alguns Android fecharem o navegador por falta de memória;
   // por isso a foto é tirada aqui mesmo, com a câmera ao vivo, sem sair da página.
-  function openCoverCamera(onDone) {
-    const fromGallery = () => { close(); coverTarget = onDone; $("coverGal").click(); };
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { coverTarget = onDone; $("coverGal").click(); return; }
+  function openCoverCamera(onDone, beforeLeave) {
+    // A galeria abre outro app; se o Android fechar o navegador nesse meio-tempo, o rascunho guardado
+    // em beforeLeave() permite reabrir a ficha preenchida.
+    const pick = () => { try { beforeLeave && beforeLeave(); } catch {} coverTarget = onDone; $("coverGal").click(); };
+    const fromGallery = () => { close(); pick(); };
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { pick(); return; }
     let stream = null;
     const video = h("video", { muted: true, autoplay: true });
     video.setAttribute("playsinline", "");
@@ -1586,7 +1589,21 @@
     // Capa
     const coverBox = h("div", {}, coverEl(b, true));
     const coverBtn = h("button", { class: "btn", type: "button", style: "width:110px;font-size:13px;padding:8px",
-      onclick: () => openCoverCamera(setCover) }, "Foto da capa");
+      onclick: () => openCoverCamera(setCover, saveDraft) }, "Foto da capa");
+    // Rascunho da ficha, usado se o celular recarregar a página enquanto a galeria está aberta
+    function saveDraft() {
+      const v = id => { const el = $("f-" + id); return el ? el.value.trim() : ""; };
+      const list = id => v(id).split(/[,;]/).map(x => x.trim()).filter(Boolean);
+      const num = id => { const n = parseInt(v(id), 10); return Number.isFinite(n) ? n : null; };
+      const { coverBlob, ...base } = b;
+      const draft = { ...base, title: v("title"), subtitle: v("subtitle") || null, authors: list("authors"), publisher: v("publisher") || null,
+        isbn: v("isbn") || null, year: num("year"), pages: num("pages"), language: v("language") || null, genres: list("genres"),
+        synopsis: v("synopsis") || null, notes: v("notes") || null, location: v("location") || null, status: v("status") || b.status,
+        lentTo: v("lentTo") || null, lentAt: v("lentAt") || null, lentDue: v("lentDue") || null,
+        startedAt: v("startedAt") || null, finishedAt: v("finishedAt") || null,
+        rating: st.rating || null, categories: [...st.cats], coverData: st.coverData || b.coverData || undefined };
+      ls.set("formDraft", JSON.stringify({ at: Date.now(), book: draft }));
+    }
     function setCover(dataUrl) {
       st.coverData = dataUrl;
       coverBox.replaceChildren(h("div", { class: "cover" }, h("img", { src: dataUrl, alt: "" })));
@@ -1741,6 +1758,7 @@
       };
       try {
         await store.put(rec);
+        ls.set("formDraft", "");
         try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch {}
         closeSheet();
         await reload();
@@ -1956,6 +1974,7 @@
   $("coverGal").addEventListener("change", e => onCoverFile(e));
   $("coverIn").addEventListener("change", e => onCoverFile(e));
   async function onCoverFile(e) {
+    ls.set("formDraft", "");
     const f = e.target.files[0]; e.target.value = "";
     if (!f || !coverTarget) return;
     let bmp = null;
@@ -1993,5 +2012,13 @@
   if ("serviceWorker" in navigator && location.protocol === "https:") {
     navigator.serviceWorker.register("sw.js").catch(() => {});
   }
-  reload();
+  reload().then(() => {
+    let d = null;
+    try { d = JSON.parse(ls.get("formDraft") || "null"); } catch {}
+    ls.set("formDraft", "");
+    if (d && d.book && Date.now() - d.at < 20 * 60000) {
+      const cur = d.book.id ? state.books.find(x => x.id === d.book.id) : null;
+      openForm(cur ? { ...cur, ...d.book } : d.book, { error: "O celular recarregou a página para liberar memória enquanto a galeria estava aberta. Recuperei o que você tinha preenchido. Para a capa, prefira a câmera do site (o botão branco)." });
+    }
+  });
 })();

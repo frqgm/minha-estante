@@ -1,6 +1,6 @@
 // Guarda os arquivos do app para abrir sem internet. Busca de livros sempre vai à rede.
-const CACHE = "estante-v7";
-const SHELL = ["./", "index.html", "style.css", "app.js", "vendor/zxing-0.21.3.min.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png"];
+const CACHE = "estante-v8";
+const SHELL = ["./", "index.html", "style.css?v=9", "app.js?v=9", "vendor/zxing-0.21.3.min.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png"];
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -13,7 +13,8 @@ self.addEventListener("fetch", e => {
   if (e.request.method !== "GET" || url.origin !== location.origin) return;
   // Rede primeiro (para receber atualizações), cache se estiver sem internet
   e.respondWith(
-    fetch(e.request).then(res => {
+    // no-cache: sempre confere com o servidor se há versão nova (o GitHub Pages deixa arquivos em cache por 10 min)
+    fetch(e.request.url, { cache: "no-cache" }).then(res => {
       if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); }
       return res;
     }).catch(() => caches.match(e.request).then(r => r || caches.match("index.html")))
