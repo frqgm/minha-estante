@@ -9,6 +9,9 @@ Biblioteca pessoal que roda no navegador. Aponte a câmera para o código de bar
 - **Organização**: categorias suas (sugeridas a partir dos gêneros que vêm da internet), situação (para ler, lendo, lido, emprestado), nota, local na estante, para quem emprestou e anotações.
 - **Filtros**: categoria, autor, editora, local, idioma, década, nota, empréstimo e desapego, combináveis entre si.
 - **Desapego**: separe livros para venda, troca ou doação, com preço, estado e situação (disponível, reservado, concluído), acompanhe o valor anunciado e recebido e copie a lista pronta para divulgar.
+- **Empréstimos**: para quem e desde quando, prazo opcional de devolução, aviso dos livros fora há muito tempo e histórico.
+- **Escanear vários**: a câmera fica aberta, cada livro lido entra numa fila e no fim você revisa e salva tudo de uma vez.
+- **Diário de leitura e resumo do ano**: datas de início e fim (preenchidas ao mudar a situação), releituras, livros por mês e destaques do ano.
 - **Privacidade**: os livros ficam salvos só no navegador do aparelho (IndexedDB). Nada é enviado a servidor algum além da busca pelo ISBN.
 - **Backup**: exporte um arquivo `.json` (para restaurar ou levar a outro aparelho) ou uma planilha `.csv`.
 - **App no celular**: no navegador, use "Adicionar à tela inicial" para abrir como um app, inclusive sem internet.

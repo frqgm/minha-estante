@@ -68,12 +68,35 @@
     return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null;
   };
 
+  // Datas locais no formato aaaa-mm-dd
+  const pad = n => String(n).padStart(2, "0");
+  const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+  const dayNum = s => { const [y, m, d] = String(s).split("-").map(Number); return Date.UTC(y, m - 1, d) / 864e5; };
+  const daysBetween = (a, b) => Math.round(dayNum(b) - dayNum(a));
+  const MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+  const fmtDate = s => { if (!s) return ""; const [y, m, d] = s.split("-"); return `${d}/${m}/${y}`; };
+  const fmtShort = s => { const [, m, d] = s.split("-"); return `${+d} ${MONTHS[+m - 1].slice(0, 3)}`; };
+  function ago(days) {
+    if (days == null) return "sem data";
+    if (days <= 0) return "desde hoje";
+    if (days === 1) return "há 1 dia";
+    if (days < 60) return `há ${days} dias`;
+    const m = Math.round(days / 30.4);
+    return m < 24 ? `há ${m} meses` : `há ${Math.round(days / 365)} anos`;
+  }
+  const LATE_DAYS = 60;
+  function loanInfo(b) {
+    const days = b.lentAt ? daysBetween(b.lentAt, today()) : null;
+    const late = b.lentDue ? b.lentDue < today() : days != null && days > LATE_DAYS;
+    return { days, late };
+  }
+
   const state = {
     books: [], cats: DEFAULT_CATS.slice(), loaded: false,
     view: "estante", status: "todos", saleStatus: "ativos",
     q: "", sort: "recent",
     facets: {}, minRating: 0,
-    groupBy: "cat", mode: "spines",
+    groupBy: "cat", mode: "spines", year: new Date().getFullYear(),
   };
 
   // ---------- Armazenamento (IndexedDB) ----------
@@ -257,7 +280,7 @@
     scan.stream.getTracks().forEach(t => t.stop());
     scan = null;
   }
-  async function startScanner(box, onFound) {
+  async function startScanner(box, onFound, opts = {}) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("sem câmera");
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
@@ -295,7 +318,16 @@
       } catch {}
       if (me.stopped) return;
       const i = normIsbn(raw);
-      if (i) {
+      if (i && opts.continuous) {
+        const now = Date.now();
+        if (i !== me.last || now - me.lastAt > 4000) {
+          me.last = i; me.lastAt = now;
+          box.classList.remove("hit"); void box.offsetWidth; box.classList.add("hit");
+          onFound(i);
+          setTimeout(tick, 900);
+          return;
+        }
+      } else if (i) {
         stopScanner();
         try { navigator.vibrate && navigator.vibrate(80); } catch {}
         onFound(i);
@@ -505,6 +537,14 @@
     $("tabs").hidden = all.length === 0;
     $("tabEstante").setAttribute("aria-pressed", String(state.view === "estante"));
     $("tabDesapego").setAttribute("aria-pressed", String(state.view === "desapego"));
+    $("tabLeituras").setAttribute("aria-pressed", String(state.view === "leituras"));
+    renderLoanNag();
+    if (state.view === "leituras" && all.length) {
+      for (const id of ["toolbar", "chips", "activeFilters", "saleSummary", "legend"]) $(id).hidden = true;
+      renderBackupNag();
+      renderReading(shelf);
+      return;
+    }
 
     const base = baseList();
     $("toolbar").hidden = base.length === 0;
@@ -633,7 +673,8 @@
     const L = looks(b), S = bookState(b);
     const w = b.pages ? Math.max(24, Math.min(60, Math.round(18 + b.pages / 16))) : 26 + ((L.k >> 4) % 18);
     const hgt = 150 + ((L.k >> 9) % 40);
-    const cls = ["spine", "b" + ((L.k >> 13) % 4), w >= 44 ? "wide" : w <= 28 ? "thin" : "", w >= 38 && hgt >= 172 ? "two" : "", S.reading ? "reading" : "", S.away ? "away" : ""].filter(Boolean).join(" ");
+    const late = S.away && state.view !== "desapego" && loanInfo(b).late;
+    const cls = ["spine", late ? "late" : "", "b" + ((L.k >> 13) % 4), w >= 44 ? "wide" : w <= 28 ? "thin" : "", w >= 38 && hgt >= 172 ? "two" : "", S.reading ? "reading" : "", S.away ? "away" : ""].filter(Boolean).join(" ");
     const bottom = S.away
       ? (state.view === "desapego" ? doneWord(b.sale) : (b.lentTo ? "com " + b.lentTo : "emprestado"))
       : lastName(b);
@@ -829,7 +870,11 @@
       h("button", { class: "btn", onclick: () => $("photoIn").click() }, svg('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>'), "Tirar foto"),
       h("button", { class: "btn", onclick: () => $("galIn").click() }, "Escolher da galeria"));
     const manualBtn = h("button", { class: "linkbtn", onclick: () => openForm({}, null) }, "Livro sem ISBN? Cadastre à mão");
-    showSheet(head("Adicionar livro"), box, hint, photoRow, h("div", { class: "or" }, "ou digite o ISBN"),
+    const pending = batch.items.filter(x => x.state !== "dup").length;
+    const batchBtn = h("button", { class: "btn block batch-cta", onclick: openBatch },
+      h("span", { style: "text-align:left" }, pending ? `Continuar escaneando vários (${pending} na fila)` : "Escanear vários livros seguidos",
+        h("small", {}, "Para cadastrar uma pilha de uma vez: a câmera fica aberta e você revisa tudo no fim.")));
+    showSheet(head("Adicionar livro"), batchBtn, box, hint, photoRow, h("div", { class: "or" }, "ou digite o ISBN"),
       h("div", { class: "row" }, isbnIn, h("button", { class: "btn primary", onclick: submitManual }, "Buscar")), err, manualBtn);
     startScanner(box, startLookup).catch(e => {
       box.remove();
@@ -870,12 +915,310 @@
       : "Não encontrei esse ISBN nos bancos de livros. Preencha os dados à mão." });
   }
 
+  // ---------- Empréstimos ----------
+  async function returnBook(b) {
+    const rec = { ...b, status: b.prevStatus || "para-ler",
+      loans: [...(b.loans || []), { to: b.lentTo || "alguém", from: b.lentAt || null, back: today() }],
+      lentTo: null, lentAt: null, lentDue: null, prevStatus: null, updatedAt: new Date().toISOString() };
+    try { await store.put(rec); await reload(); toast(`"${b.title}" voltou para a estante`); }
+    catch { toast("Não foi possível salvar agora."); }
+  }
+  const currentLoans = () => state.books.filter(b => b.status === "emprestado" && !(b.sale && b.sale.status === "concluido"));
+  function renderLoanNag() {
+    const nag = $("loanNag");
+    const late = currentLoans().filter(b => loanInfo(b).late);
+    nag.hidden = state.view !== "estante" || !late.length;
+    if (nag.hidden) return;
+    const b = late[0];
+    const L = loanInfo(b);
+    const msg = late.length === 1
+      ? (b.lentDue && b.lentDue < today() ? `"${b.title}" devia ter voltado em ${fmtDate(b.lentDue)}. Está com ${b.lentTo}.` : `"${b.title}" está com ${b.lentTo} ${ago(L.days)}.`)
+      : `${late.length} livros estão emprestados há bastante tempo, como "${b.title}" (com ${b.lentTo}).`;
+    nag.replaceChildren(h("span", {}, msg), h("button", { class: "btn", onclick: openLoans }, "Ver empréstimos"));
+  }
+  function openLoans() {
+    const now = currentLoans().sort((a, b) => (a.lentAt || "").localeCompare(b.lentAt || ""));
+    const hist = state.books.flatMap(b => (b.loans || []).map(l => ({ b, ...l }))).sort((a, b) => (b.back || "").localeCompare(a.back || "")).slice(0, 30);
+    const row = b => {
+      const L = loanInfo(b);
+      return h("div", { class: "loan-row" + (L.late ? " late" : "") },
+        h("div", { class: "lr-main" },
+          h("strong", {}, b.title),
+          h("span", {}, `com ${b.lentTo || "alguém"} · ${b.lentAt ? ago(L.days) : "sem data"}${b.lentDue ? ` · devolver até ${fmtDate(b.lentDue)}` : ""}`)),
+        h("button", { class: "btn", onclick: async () => { await returnBook(b); openLoans(); } }, "Devolvido"));
+    };
+    showSheet(head("Empréstimos"),
+      now.length ? h("div", { class: "menu" }, now.map(row)) : h("p", { class: "notice" }, "Nenhum livro emprestado agora."),
+      h("p", { class: "hint" }, `Livros sem prazo de devolução aparecem em destaque depois de ${LATE_DAYS} dias. Para emprestar, abra o livro e mude a situação para Emprestado.`),
+      hist.length ? h("h3", { style: "font-size:17px" }, "Histórico") : null,
+      hist.length ? h("div", { class: "menu" }, hist.map(x => h("div", { class: "hist-row" },
+        h("span", {}, h("strong", {}, x.b.title), ` · ${x.to}`),
+        h("span", { class: "hint" }, `${x.from ? fmtDate(x.from) + " → " : ""}${fmtDate(x.back)}${x.from ? ` (${daysBetween(x.from, x.back)} dias)` : ""}`)))) : null);
+  }
+
+  // ---------- Escanear vários seguidos ----------
+  const batch = { items: [], running: 0 };
+  let batchUi = null;
+  let actx = null;
+  function beep(ok) {
+    try {
+      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+      const o = actx.createOscillator(), g = actx.createGain();
+      o.frequency.value = ok ? 880 : 300; g.gain.value = 0.06;
+      o.connect(g); g.connect(actx.destination);
+      o.start(); o.stop(actx.currentTime + (ok ? 0.08 : 0.22));
+    } catch {}
+    try { navigator.vibrate && navigator.vibrate(ok ? 60 : [40, 60, 40]); } catch {}
+  }
+  function batchAdd(isbn) {
+    if (batch.items.some(x => x.isbn === isbn)) { beep(false); flashBatch("Esse já está na fila"); return; }
+    const dup = state.books.some(b => b.isbn === isbn);
+    batch.items.unshift({ isbn, state: dup ? "dup" : "queued", data: null });
+    beep(!dup);
+    if (dup) flashBatch("Esse você já tem na estante");
+    pump(); drawBatch();
+  }
+  function pump() {
+    while (batch.running < 2) {
+      const it = batch.items.find(x => x.state === "queued");
+      if (!it) return;
+      it.state = "loading"; batch.running++;
+      lookup(it.isbn)
+        .then(res => { if (res.found) { it.state = "found"; it.data = res.data; } else it.state = res.offline ? "offline" : "notfound"; })
+        .catch(() => { it.state = "offline"; })
+        .finally(() => { batch.running--; drawBatch(); pump(); });
+    }
+  }
+  function flashBatch(msg) { if (batchUi && batchUi.flash.isConnected) { batchUi.flash.textContent = msg; clearTimeout(batchUi.t); batchUi.t = setTimeout(() => { batchUi.flash.textContent = ""; }, 2500); } }
+  function drawBatch() {
+    if (!batchUi || !batchUi.list.isConnected) return;
+    const n = batch.items.filter(x => x.state !== "dup").length;
+    const ok = batch.items.filter(x => x.state === "found").length;
+    batchUi.count.textContent = n ? `${n} na fila · ${ok} encontrado${ok === 1 ? "" : "s"}` : "Nenhum livro lido ainda";
+    batchUi.review.disabled = !n || batch.items.some(x => x.state === "loading" || x.state === "queued");
+    batchUi.review.textContent = n ? `Revisar e salvar (${n})` : "Revisar e salvar";
+    const label = it => ({
+      queued: "Na fila…", loading: "Buscando…", dup: "Já está na estante", notfound: "Não encontrado, você preenche na revisão",
+      offline: "Sem internet, você preenche na revisão",
+    })[it.state];
+    batchUi.list.replaceChildren(...batch.items.map(it => h("div", { class: "batch-row s-" + it.state },
+      h("div", { class: "lr-main" },
+        h("strong", {}, it.data ? it.data.title : fmtIsbn(it.isbn)),
+        h("span", {}, it.data ? (it.data.authors || []).join(", ") || "Autor desconhecido" : label(it))),
+      h("button", { class: "x", "aria-label": "Tirar da fila", onclick: () => { batch.items = batch.items.filter(x => x !== it); drawBatch(); } }, xIcon()))));
+  }
+  function openBatch() {
+    const box = h("div", { class: "scanbox" }, h("div", { class: "guide" }), h("div", { class: "laser" }));
+    const hint = h("div", { class: "scan-hint" }, "Passe os livros um por um na frente da câmera. Cada código lido dá um bipe e entra na fila; os dados são buscados enquanto você continua.");
+    const isbnIn = h("input", { class: "f isbn-in", inputMode: "numeric", placeholder: "Ou digite um ISBN", "aria-label": "ISBN" });
+    const addTyped = () => { const i = normIsbn(isbnIn.value); if (!i) { flashBatch("Esse ISBN não confere"); return; } isbnIn.value = ""; batchAdd(i); };
+    isbnIn.addEventListener("keydown", e => { if (e.key === "Enter") addTyped(); });
+    batchUi = { list: h("div", { class: "menu" }), count: h("strong", {}), flash: h("span", { class: "flash", role: "status" }),
+      review: h("button", { class: "btn primary", onclick: openBatchReview }, "Revisar e salvar") };
+    showSheet(head("Escanear vários"), box, hint,
+      h("div", { class: "row" }, isbnIn, h("button", { class: "btn", onclick: addTyped }, "Adicionar")),
+      h("div", { class: "batch-bar" }, h("div", { style: "display:grid" }, batchUi.count, batchUi.flash), batchUi.review),
+      batchUi.list);
+    drawBatch();
+    startScanner(box, batchAdd, { continuous: true }).catch(() => {
+      box.remove();
+      hint.textContent = "A câmera ao vivo não está disponível aqui, então digite os ISBNs um por um. Para usar a câmera, permita o acesso nas configurações do navegador.";
+    });
+  }
+  function openBatchReview() {
+    const items = batch.items.filter(x => x.state !== "dup").slice().reverse();
+    const dups = batch.items.length - items.length;
+    const statusSel = h("select", { class: "f", id: "b-status" }, STATUS.filter(s => s.id !== "emprestado").map(s => h("option", { value: s.id }, s.label)));
+    const locIn = h("input", { class: "f", id: "b-loc", placeholder: "Ex.: Sala, prateleira 2" });
+    const rows = items.map((it, i) => {
+      const d = it.data || {};
+      const inc = h("input", { type: "checkbox", checked: true, "aria-label": "Incluir" });
+      const title = h("input", { class: "f", value: d.title || "", placeholder: "Título (obrigatório)", "aria-label": "Título" });
+      const author = h("input", { class: "f", value: (d.authors || []).join(", "), placeholder: "Autor", "aria-label": "Autor" });
+      const cat = h("select", { class: "f", "aria-label": "Categoria" }, h("option", { value: "" }, "Sem categoria"),
+        state.cats.map(c => h("option", { value: c, selected: (d.categories || [])[0] === c }, c)));
+      return { it, inc, title, author, cat, el: h("div", { class: "review-row" + (it.data ? "" : " missing") },
+        h("label", { class: "rv-inc" }, inc),
+        h("div", { class: "rv-fields" },
+          h("div", { class: "hint" }, fmtIsbn(it.isbn), it.data ? "" : " · não encontrado na internet"),
+          title, h("div", { class: "rv-two" }, author, cat))) };
+    });
+    const err = h("div", { class: "notice err", hidden: true });
+    const save = async () => {
+      const now = new Date().toISOString();
+      const chosen = rows.filter(r => r.inc.checked);
+      if (chosen.some(r => !r.title.value.trim())) { err.textContent = "Alguns livros marcados estão sem título. Preencha ou desmarque."; err.hidden = false; return; }
+      const status = statusSel.value;
+      const recs = chosen.map(r => {
+        const d = r.it.data || {};
+        return {
+          ...d, id: r.it.isbn, isbn: r.it.isbn, title: r.title.value.trim(),
+          authors: r.author.value.split(/[,;]/).map(x => x.trim()).filter(Boolean),
+          categories: r.cat.value ? [r.cat.value] : [], genres: d.genres || [],
+          status, rating: null, location: locIn.value.trim() || null,
+          startedAt: status === "lendo" ? today() : null, finishedAt: null, pastReads: [], loans: [],
+          addedAt: now, updatedAt: now,
+        };
+      });
+      try {
+        if (recs.length) await store.putMany(recs);
+        batch.items = [];
+        closeSheet(); await reload();
+        toast(`${recs.length} ${recs.length === 1 ? "livro adicionado" : "livros adicionados"} à estante`);
+      } catch { err.textContent = "Não foi possível salvar. Tente de novo."; err.hidden = false; }
+    };
+    showSheet(head(`Revisar ${items.length} ${items.length === 1 ? "livro" : "livros"}`),
+      dups ? h("p", { class: "hint" }, `${dups} ${dups === 1 ? "livro já estava" : "livros já estavam"} na estante e ${dups === 1 ? "ficou" : "ficaram"} de fora.`) : null,
+      h("div", { class: "fgrid" },
+        h("label", { class: "l", for: "b-status" }, "Situação de todos", statusSel),
+        h("label", { class: "l", for: "b-loc" }, "Onde estão (todos)", locIn)),
+      h("p", { class: "hint" }, "Confira títulos e categorias. Detalhes como nota e datas de leitura você ajusta depois, abrindo cada livro."),
+      ...rows.map(r => r.el), err,
+      h("div", { class: "sticky-foot" },
+        h("button", { class: "btn ghost", onclick: openBatch }, "Voltar a escanear"),
+        h("button", { class: "btn primary", onclick: save }, "Salvar todos")));
+  }
+
+  // ---------- Leituras: diário e resumo do ano ----------
+  function readEvents() {
+    const ev = [];
+    for (const b of state.books) {
+      if (b.finishedAt) ev.push({ b, start: b.startedAt, end: b.finishedAt });
+      for (const r of b.pastReads || []) if (r.end) ev.push({ b, start: r.start, end: r.end, again: true });
+    }
+    return ev;
+  }
+  function monthChart(counts) {
+    const W = 360, H = 150, top = 18, bottom = 22, left = 4, right = 4;
+    const max = Math.max(1, ...counts);
+    const bw = (W - left - right) / 12;
+    const ns = "http://www.w3.org/2000/svg";
+    const el = (t, a) => { const e = document.createElementNS(ns, t); for (const k in a) e.setAttribute(k, a[k]); return e; };
+    const svgEl = el("svg", { viewBox: `0 0 ${W} ${H}`, class: "mchart", role: "img", "aria-label": "Livros terminados por mês: " + counts.map((c, i) => `${MONTHS[i]} ${c}`).join(", ") });
+    const base = H - bottom;
+    svgEl.append(el("line", { x1: left, x2: W - right, y1: base, y2: base, class: "axis" }));
+    const peak = Math.max(...counts);
+    counts.forEach((c, i) => {
+      const x = left + i * bw + bw * 0.18, w = bw * 0.64;
+      const hgt = c ? Math.max(4, (c / max) * (base - top)) : 0;
+      const g = el("g", { class: "bar" });
+      const hit = el("rect", { x: left + i * bw, y: top - 10, width: bw, height: base - top + 10, fill: "transparent" });
+      const t = el("title", {}); t.textContent = `${MONTHS[i]}: ${c} ${c === 1 ? "livro" : "livros"}`;
+      g.append(t, hit);
+      if (hgt) {
+        const r = Math.min(4, w / 2, hgt);
+        g.append(el("path", { class: "col", d: `M${x},${base} V${base - hgt + r} Q${x},${base - hgt} ${x + r},${base - hgt} H${x + w - r} Q${x + w},${base - hgt} ${x + w},${base - hgt + r} V${base} Z` }));
+        if (c === peak) { const v = el("text", { x: x + w / 2, y: base - hgt - 5, class: "val" }); v.textContent = c; g.append(v); }
+      }
+      const lab = el("text", { x: left + i * bw + bw / 2, y: H - 6, class: "mlab" }); lab.textContent = MONTHS[i][0].toUpperCase();
+      g.append(lab);
+      svgEl.append(g);
+    });
+    return svgEl;
+  }
+  function renderReading(shelf) {
+    const thisYear = new Date().getFullYear();
+    const ev = readEvents();
+    const years = [...new Set([thisYear, ...ev.map(e => +e.end.slice(0, 4))])].sort((a, b) => b - a);
+    if (!years.includes(state.year)) state.year = thisYear;
+    const Y = state.year;
+    const yev = ev.filter(e => +e.end.slice(0, 4) === Y).sort((a, b) => a.end.localeCompare(b.end));
+    const reading = state.books.filter(b => b.status === "lendo");
+    const undated = state.books.filter(b => b.status === "lido" && !b.finishedAt).length;
+
+    const yearChips = h("div", { class: "chips" }, years.map(y => h("button", { class: "chip", "aria-pressed": String(y === Y), onclick: () => { state.year = y; render(); } }, String(y))));
+
+    // Números do ano
+    const pages = yev.reduce((s, e) => s + (e.b.pages || 0), 0);
+    const durs = yev.filter(e => e.start).map(e => Math.max(1, daysBetween(e.start, e.end) + 1));
+    const avgDays = durs.length ? Math.round(durs.reduce((a, b) => a + b, 0) / durs.length) : null;
+    const rated = [...new Set(yev.map(e => e.b))].filter(b => b.rating);
+    const avgRating = rated.length ? (rated.reduce((s, b) => s + b.rating, 0) / rated.length).toFixed(1).replace(".", ",") : null;
+    const fig = (k, v) => h("div", { class: "fig" }, h("span", { class: "k" }, k), h("span", { class: "v" }, v));
+    const counts = Array(12).fill(0);
+    yev.forEach(e => counts[+e.end.slice(5, 7) - 1]++);
+
+    // Destaques
+    const tally = arr => { const m = new Map(); arr.forEach(x => m.set(x, (m.get(x) || 0) + 1)); return [...m].sort((a, b) => b[1] - a[1])[0]; };
+    const topAuthor = tally(yev.flatMap(e => e.b.authors || []));
+    const topCat = tally(yev.flatMap(e => e.b.categories || []));
+    const longest = yev.filter(e => e.b.pages).sort((a, b) => b.b.pages - a.b.pages)[0];
+    const fastest = yev.filter(e => e.start).map(e => ({ e, d: Math.max(1, daysBetween(e.start, e.end) + 1) })).sort((a, b) => a.d - b.d)[0];
+    const fav = yev.filter(e => e.b.rating === 5).map(e => e.b.title);
+    const peakMonth = counts.indexOf(Math.max(...counts));
+    const hl = [];
+    if (topAuthor && topAuthor[1] > 1) hl.push(["Autor mais lido", `${topAuthor[0]} (${topAuthor[1]} livros)`]);
+    if (topCat) hl.push(["Categoria favorita", `${topCat[0]} (${topCat[1]})`]);
+    if (yev.length > 1 && counts[peakMonth]) hl.push(["Mês mais animado", `${MONTHS[peakMonth]} (${counts[peakMonth]} ${counts[peakMonth] === 1 ? "livro" : "livros"})`]);
+    if (longest) hl.push(["Mais longo", `${longest.b.title} (${longest.b.pages} páginas)`]);
+    if (fastest && yev.length > 1) hl.push(["Leitura mais rápida", `${fastest.e.b.title} (${fastest.d} ${fastest.d === 1 ? "dia" : "dias"})`]);
+    if (fav.length) hl.push(["Nota máxima", fav.slice(0, 3).join(", ") + (fav.length > 3 ? ` e mais ${fav.length - 3}` : "")]);
+
+    const shareSummary = async () => {
+      const lines = [`Minhas leituras de ${Y}`, "", `${yev.length} ${yev.length === 1 ? "livro" : "livros"}${pages ? `, ${pages.toLocaleString("pt-BR")} páginas` : ""}`];
+      hl.forEach(([k, v]) => lines.push(`${k}: ${v}`));
+      if (yev.length) { lines.push("", "Lidos:"); yev.forEach(e => lines.push(`• ${e.b.title}${(e.b.authors || []).length ? " — " + e.b.authors[0] : ""}`)); }
+      const text = lines.join("\n");
+      try { if (navigator.share) { await navigator.share({ text }); return; } } catch (e) { if (e && e.name === "AbortError") return; }
+      try { await navigator.clipboard.writeText(text); toast("Resumo copiado"); } catch { toast("Não foi possível copiar o resumo."); }
+    };
+
+    const ficha = h("section", { class: "ficha" },
+      h("div", { class: "ficha-head" }, h("span", {}, "Resumo do ano"), h("strong", {}, String(Y))),
+      yev.length
+        ? h("div", { class: "figs" },
+            fig("Livros lidos", String(yev.length)),
+            fig("Páginas", pages ? pages.toLocaleString("pt-BR") : "—"),
+            fig("Dias por livro", avgDays != null ? String(avgDays) : "—"),
+            fig("Nota média", avgRating ? avgRating + " ★" : "—"))
+        : h("p", { class: "hint" }, Y === thisYear ? "Nenhuma leitura terminada este ano ainda. Quando você marcar um livro como Lido, ele aparece aqui." : "Nenhuma leitura registrada neste ano."),
+      yev.length ? h("div", { class: "chart-wrap" }, h("div", { class: "k" }, "Livros terminados por mês"), monthChart(counts)) : null,
+      hl.length ? h("dl", { class: "highlights" }, hl.map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))) : null,
+      yev.length ? h("button", { class: "btn", onclick: shareSummary }, "Compartilhar resumo") : null);
+
+    const nowCase = reading.length ? h("section", { class: "unit" },
+      h("div", { class: "plate" }, h("span", {}, "Lendo agora"), h("small", {}, reading.length)),
+      h("div", { class: "case" }, h("div", { class: "books" }, reading.map(spineSlot))),
+      h("ul", { class: "diary-list" }, reading.map(b => h("li", {}, h("button", { class: "linkbtn", onclick: () => openForm(b, null) }, b.title),
+        b.startedAt ? ` · começou ${ago(daysBetween(b.startedAt, today()))}` : " · sem data de início")))) : null;
+
+    // Diário: uma estante com o ano em ordem, separada por marcadores de mês, e a lista por mês abaixo
+    const slots = [];
+    let lastM = -1;
+    for (const e of yev) {
+      const m = +e.end.slice(5, 7) - 1;
+      if (m !== lastM) { slots.push(h("div", { class: "slot" }, h("span", { class: "month-mark", "aria-hidden": "true" }, MONTHS[m].slice(0, 3)))); lastM = m; }
+      slots.push(spineSlot(e.b));
+    }
+    const byMonth = new Map();
+    yev.slice().reverse().forEach(e => { const m = +e.end.slice(5, 7) - 1; if (!byMonth.has(m)) byMonth.set(m, []); byMonth.get(m).push(e); });
+    const diary = yev.length ? h("section", { class: "unit" },
+      h("div", { class: "plate" }, h("span", {}, `Lidos em ${Y}`), h("small", {}, yev.length)),
+      h("div", { class: "case" }, h("div", { class: "books" }, slots)),
+      h("div", { class: "diary-months" }, [...byMonth].map(([m, list]) => h("div", {},
+        h("h3", { class: "dm" }, MONTHS[m][0].toUpperCase() + MONTHS[m].slice(1), h("small", {}, ` · ${list.length} ${list.length === 1 ? "livro" : "livros"}`)),
+        h("ul", { class: "diary-list" }, list.map(e => h("li", {},
+          h("span", { class: "dd" }, fmtShort(e.end)), " ",
+          h("button", { class: "linkbtn", onclick: () => openForm(e.b, null) }, e.b.title),
+          (e.b.authors || []).length ? ` — ${e.b.authors[0]}` : "",
+          e.start ? ` · ${Math.max(1, daysBetween(e.start, e.end) + 1)} dias` : "",
+          e.b.rating ? ` · ${"★".repeat(e.b.rating)}` : "",
+          e.again ? " · releitura" : ""))))))) : null;
+
+    shelf.append(h("div", { class: "reading" },
+      yearChips, ficha,
+      undated ? h("p", { class: "notice" }, `${undated} ${undated === 1 ? "livro marcado como lido não tem" : "livros marcados como lidos não têm"} data de término e não entra${undated === 1 ? "" : "m"} no resumo. Abra o livro e preencha "Terminei em" no diário de leitura.`) : null,
+      nowCase ? h("div", { class: "shelves" }, nowCase) : null,
+      diary ? h("h2", { class: "sec-title" }, `Diário de ${Y}`) : null,
+      diary));
+  }
+
   // ---------- Formulário ----------
   function openForm(b, src) {
     const isNew = !b.id;
-    const st = { rating: b.rating || 0, coverBlob: null, cats: new Set(b.categories || []) };
+    const st = { rating: b.rating || 0, coverBlob: null, cats: new Set(b.categories || []), pastReads: (b.pastReads || []).slice() };
     const fld = (id, label, val, opts = {}) => {
-      const el = opts.area ? h("textarea", { class: "f", id: "f-" + id }) : h("input", { class: "f", id: "f-" + id, type: "text", inputMode: opts.mode, placeholder: opts.ph || "" });
+      const el = opts.area ? h("textarea", { class: "f", id: "f-" + id }) : h("input", { class: "f", id: "f-" + id, type: opts.type || "text", inputMode: opts.mode, placeholder: opts.ph || "" });
       el.value = val == null ? "" : val;
       return h("label", { class: "l" + (opts.full ? " full" : ""), for: "f-" + id }, label, el);
     };
@@ -917,6 +1260,47 @@
       st.coverBlob = blob;
       coverBox.replaceChildren(h("div", { class: "cover" }, h("img", { src: URL.createObjectURL(blob), alt: "" })));
     }
+
+    // Empréstimo
+    const prevStatus = b.status || "para-ler";
+    const lastLoan = (b.loans || [])[b.loans ? b.loans.length - 1 : 0];
+    const loanBox = h("div", { class: "loan-box" },
+      h("div", { class: "box-title" }, "Empréstimo"),
+      h("div", { class: "fgrid" },
+        fld("lentTo", "Emprestado para", b.lentTo, { ph: "Nome de quem pegou" }),
+        fld("lentAt", "Desde", b.lentAt || today(), { type: "date" }),
+        fld("lentDue", "Devolver até (opcional)", b.lentDue, { type: "date" })),
+      prevStatus === "emprestado" && b.id ? h("div", { class: "row" },
+        h("span", { class: "hint" }, b.lentAt ? `Está com ${b.lentTo || "alguém"} ${ago(loanInfo(b).days)}.` : ""),
+        h("button", { class: "btn", type: "button", onclick: async () => { closeSheet(); await returnBook(b); } }, "Marcar como devolvido")) : null,
+      lastLoan ? h("div", { class: "hint" }, `Já emprestado ${b.loans.length} ${b.loans.length === 1 ? "vez" : "vezes"}. Última: ${lastLoan.to}, devolvido em ${fmtDate(lastLoan.back)}.`) : null);
+
+    // Diário de leitura
+    const pastTxt = h("div", { class: "hint" });
+    const drawPast = () => { pastTxt.textContent = st.pastReads.length ? `Leituras anteriores: ${st.pastReads.map(r => r.end ? fmtDate(r.end) : "sem data").join(", ")}.` : ""; };
+    drawPast();
+    const rereadBtn = h("button", { class: "btn ghost", type: "button", onclick: () => {
+      const s0 = $("f-startedAt").value, e0 = $("f-finishedAt").value;
+      if (e0) st.pastReads.push({ start: s0 || null, end: e0 });
+      $("f-startedAt").value = today(); $("f-finishedAt").value = "";
+      statusSel.value = "lendo"; drawPast(); syncStatus();
+      toast("Nova leitura começada hoje. Salve para manter.");
+    } }, "Reler este livro");
+    const readBox = h("div", { class: "read-box" },
+      h("div", { class: "box-title" }, "Diário de leitura"),
+      h("div", { class: "fgrid" },
+        fld("startedAt", "Comecei a ler em", b.startedAt, { type: "date" }),
+        fld("finishedAt", "Terminei em", b.finishedAt, { type: "date" })),
+      pastTxt, rereadBtn);
+    function syncStatus() {
+      const v = statusSel.value;
+      loanBox.hidden = v !== "emprestado";
+      // Datas automáticas: começar agora / terminar o que estava lendo
+      if (v === "lendo" && !$("f-startedAt").value && prevStatus !== "lendo") $("f-startedAt").value = today();
+      if (v === "lido" && prevStatus === "lendo" && !$("f-finishedAt").value) $("f-finishedAt").value = today();
+      rereadBtn.hidden = !(v === "lido" && $("f-finishedAt").value);
+    }
+    statusSel.addEventListener("change", syncStatus);
 
     // Desapego
     const sale = b.sale || {};
@@ -979,6 +1363,18 @@
       if (rawIsbn && !isbn) return fail("O ISBN não confere. Corrija ou deixe em branco.");
       if (!val("title")) return fail("Dê pelo menos um título ao livro.");
       if (isbn && state.books.some(x => x.isbn === isbn && x.id !== b.id)) return fail("Já existe outro livro com esse ISBN na estante.");
+      const status = $("f-status").value;
+      const loans = (b.loans || []).slice();
+      let lent = { lentTo: null, lentAt: null, lentDue: null, prevStatus: null };
+      if (status === "emprestado") {
+        if (!val("lentTo")) return fail("Escreva para quem você emprestou o livro.");
+        lent = { lentTo: val("lentTo"), lentAt: val("lentAt") || today(), lentDue: val("lentDue") || null,
+          prevStatus: prevStatus === "emprestado" ? (b.prevStatus || "para-ler") : prevStatus };
+      } else if (prevStatus === "emprestado" && b.lentTo) {
+        loans.push({ to: b.lentTo, from: b.lentAt || null, back: today() });
+      }
+      const startedAt = val("startedAt") || null, finishedAt = val("finishedAt") || null;
+      if (startedAt && finishedAt && finishedAt < startedAt) return fail("A data em que terminou está antes da data em que começou.");
       let saleRec = null;
       if (saleOn.checked) {
         const mode = saleMode.value, status = saleStatus.value;
@@ -1001,8 +1397,9 @@
         isbn: isbn || null, title: val("title"), subtitle: val("subtitle") || null, authors: list("authors"),
         publisher: val("publisher") || null, year: num("year"), pages: num("pages"), language: val("language") || null,
         categories: [...st.cats], genres: list("genres"), synopsis: val("synopsis") || null,
-        status: $("f-status").value, rating: st.rating || null,
-        location: val("location") || null, lentTo: val("lentTo") || null, notes: val("notes") || null,
+        status, rating: st.rating || null,
+        location: val("location") || null, notes: val("notes") || null,
+        ...lent, loans, startedAt, finishedAt, pastReads: st.pastReads,
         sale: saleRec,
         coverUrl: b.coverUrl || null, coverBlob: st.coverBlob || b.coverBlob || null,
         addedAt: b.addedAt || now, updatedAt: now,
@@ -1045,9 +1442,9 @@
             h("label", { class: "l", for: "f-status" }, "Situação", statusSel),
             h("div", { class: "l" }, "Nota", stars)))),
       h("div", { class: "l" }, "Categorias", catBox, addRow),
-      h("div", { class: "fgrid" },
-        fld("location", "Onde está (estante, prateleira)", b.location, { ph: "Ex.: Sala, prateleira 2" }),
-        fld("lentTo", "Emprestado para", b.lentTo, { ph: "Nome de quem pegou" })),
+      fld("location", "Onde está (estante, prateleira)", b.location, { ph: "Ex.: Sala, prateleira 2" }),
+      loanBox,
+      readBox,
       saleBox,
       h("div", { class: "fgrid" },
         fld("subtitle", "Subtítulo", b.subtitle, { full: true }),
@@ -1061,6 +1458,7 @@
         fld("notes", "Minhas anotações", b.notes, { area: true, full: true })),
       errBox,
       h("div", { class: "foot" }, delBtn, refetchBtn, h("div", { class: "row" }, saveBtn)));
+    syncStatus();
   }
 
   // ---------- Divulgar lista do desapego ----------
@@ -1132,6 +1530,7 @@
       ["pages", "Páginas"], ["language", "Idioma"], ["categories", "Categorias"], ["genres", "Temas"], ["status", "Situação"], ["rating", "Nota"],
       ["location", "Local"], ["lentTo", "Emprestado para"], ["notes", "Anotações"],
       ["saleMode", "Desapego"], ["saleStatus", "Situação do desapego"], ["salePrice", "Preço"], ["saleCond", "Estado"], ["saleTo", "Vendido/trocado com"], ["saleFinal", "Valor recebido"],
+      ["startedAt", "Comecei em"], ["finishedAt", "Terminei em"], ["lentAt", "Emprestado desde"], ["lentDue", "Devolver até"],
       ["addedAt", "Adicionado em"],
     ];
     const esc = v => { const s = v == null ? "" : String(v); return /[",;\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
@@ -1139,6 +1538,7 @@
       const s = b.sale || {};
       switch (k) {
         case "status": return statusLabel(b.status);
+        case "startedAt": case "finishedAt": case "lentAt": case "lentDue": return fmtDate(b[k]);
         case "saleMode": return b.sale ? lbl(SALE_MODES, s.mode) : "";
         case "saleStatus": return b.sale ? lbl(SALE_STATUS, s.status) : "";
         case "salePrice": return s.price != null ? String(s.price).replace(".", ",") : "";
@@ -1161,6 +1561,8 @@
     const markDone = () => { ls.set("lastBackup", String(Date.now())); renderBackupNag(); };
     showSheet(head("Mais opções"),
       h("div", { class: "menu" },
+        item("Empréstimos", (() => { const n = currentLoans().length; return n ? `${n} ${n === 1 ? "livro emprestado" : "livros emprestados"} agora. Veja há quanto tempo e o histórico.` : "Nenhum livro emprestado agora. Veja o histórico."; })(), openLoans),
+        item("Escanear vários livros", "Cadastre uma pilha de livros de uma vez, sem parar a câmera.", openBatch),
         item("Minhas categorias", `${state.cats.length} categorias. Crie, renomeie ou apague.`, openCategories)),
       h("h3", { style: "font-size:17px" }, "Backup"),
       h("p", { class: "notice" }, n ? `Sua estante tem ${n} ${n === 1 ? "livro" : "livros"}. ` : "", last ? `Último backup: ${new Date(last).toLocaleDateString("pt-BR")}.` : "Nenhum backup feito ainda."),
@@ -1224,6 +1626,7 @@
   $("filterBtn").addEventListener("click", openFilters);
   $("tabEstante").addEventListener("click", () => { state.view = "estante"; render(); });
   $("tabDesapego").addEventListener("click", () => { state.view = "desapego"; render(); });
+  $("tabLeituras").addEventListener("click", () => { state.view = "leituras"; render(); });
   $("q").addEventListener("input", e => { state.q = e.target.value.trim(); render(); });
   $("sort").addEventListener("change", e => { state.sort = e.target.value; render(); });
   state.groupBy = ls.get("groupBy") || "cat";

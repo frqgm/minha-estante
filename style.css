@@ -314,3 +314,74 @@ label.l, div.l { display: grid; gap: 5px; font-size: 13px; color: var(--muted); 
   .spin { animation-duration: 2.4s; } .laser { animation: none; }
   .spine, .face { transition: none; } .spine:hover, .face:hover { transform: none; }
 }
+
+/* Empréstimos e diário no formulário */
+.loan-box, .read-box { border: 1.5px dashed var(--line); border-radius: 12px; padding: 14px; display: grid; gap: 12px; }
+.loan-box { border-color: color-mix(in srgb, var(--card-red) 55%, var(--line)); }
+.read-box { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.box-title { font-weight: 800; }
+.hint { color: var(--muted); font-size: 13px; }
+.loan-box .row { align-items: center; justify-content: space-between; }
+input.f[type="date"] { min-height: 44px; }
+.loan-row, .batch-row, .hist-row { display: flex; align-items: center; gap: 10px; justify-content: space-between; padding: 10px 12px; border: 1.5px solid var(--line); border-radius: 12px; background: var(--paper); }
+.hist-row { flex-wrap: wrap; padding: 8px 12px; }
+.loan-row.late { border-color: var(--card-red); box-shadow: inset 4px 0 0 var(--card-red); }
+.loan-row.late .lr-main span { color: var(--danger); font-weight: 700; }
+.lr-main { display: grid; min-width: 0; }
+.lr-main strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lr-main span { color: var(--muted); font-size: 13px; }
+.notice.loan { border-left-color: var(--card-red); }
+.spine.away.late { border-color: #ff8f7f; }
+.spine.away.late .sa { color: #ffb4a8; }
+
+/* Escanear vários */
+.batch-cta { border-style: dashed; border-color: var(--accent); }
+.batch-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.flash { color: var(--warn); font-size: 13px; font-weight: 700; min-height: 1.2em; }
+.batch-row.s-found { box-shadow: inset 4px 0 0 var(--ok); }
+.batch-row.s-dup { opacity: .55; }
+.batch-row.s-notfound, .batch-row.s-offline { box-shadow: inset 4px 0 0 var(--warn); }
+.batch-row.s-loading .lr-main span::after, .batch-row.s-queued .lr-main span::after { content: ""; display: inline-block; width: 10px; height: 10px; margin-left: 6px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite; vertical-align: -1px; }
+.scanbox.hit .guide { animation: hit .6s ease-out; }
+@keyframes hit { 0% { border-color: #6ee7a8; box-shadow: 0 0 0 9999px rgba(40,140,80,.35); } 100% { border-color: rgba(255,255,255,.9); box-shadow: 0 0 0 9999px rgba(0,0,0,.35); } }
+.review-row { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 8px; padding: 12px; border: 1.5px solid var(--line); border-radius: 12px; }
+.review-row.missing { border-color: color-mix(in srgb, var(--warn) 55%, var(--line)); }
+.rv-inc input { width: 20px; height: 20px; accent-color: var(--accent); margin: 10px 0 0; }
+.rv-fields { display: grid; gap: 8px; min-width: 0; }
+.rv-two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+@media (max-width: 480px) { .rv-two { grid-template-columns: minmax(0, 1fr); } }
+
+/* Leituras */
+.reading { display: grid; gap: 22px; }
+.sec-title { font-size: 26px; margin-top: 6px; }
+.ficha { background: var(--paper); border-radius: 6px; box-shadow: var(--shadow); padding: 20px 18px 18px; display: grid; gap: 18px;
+  background-image: repeating-linear-gradient(to bottom, transparent 0 31px, color-mix(in srgb, #5b8bc9 18%, transparent) 31px 32px); background-position: 0 58px; }
+.ficha-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; border-bottom: 2px solid var(--card-red); padding-bottom: 8px; }
+.ficha-head span { font-family: var(--f-mono); font-size: 12px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+.ficha-head strong { font-family: var(--f-display); font-size: 34px; font-weight: 800; line-height: 1; }
+.ficha .figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px 20px; }
+.ficha .fig .v { font-size: 30px; }
+.chart-wrap { display: grid; gap: 6px; }
+.chart-wrap .k { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; font-weight: 700; }
+.mchart { width: 100%; max-width: 560px; height: auto; overflow: visible; }
+.mchart .axis { stroke: var(--line); stroke-width: 1; }
+.mchart .col { fill: var(--accent); }
+.mchart .bar:hover .col { fill: color-mix(in srgb, var(--accent) 75%, var(--ink)); }
+.mchart .val { fill: var(--ink); font: 800 12px var(--f-body); text-anchor: middle; }
+.mchart .mlab { fill: var(--muted); font: 700 11px var(--f-body); text-anchor: middle; }
+.highlights { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 20px; }
+.highlights div { min-width: 0; }
+.highlights dt { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; font-weight: 700; }
+.highlights dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
+.ficha > .btn { justify-self: start; }
+.diary-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; width: 100%; font-size: 14px; color: var(--muted); }
+.diary-list li { background: var(--paper); border-radius: 8px; padding: 6px 10px; }
+.diary-list .linkbtn { padding: 0; font-size: 14px; color: var(--ink); }
+.diary-list .dd { font-family: var(--f-mono); font-size: 12px; color: var(--brass); }
+.reading > .unit, .reading .shelves .unit { width: 100%; }
+.month-mark { writing-mode: vertical-rl; transform: rotate(180deg); align-self: flex-end; height: 70px; width: 20px; display: grid; place-items: center;
+  background: var(--brass); color: #2a1a08; border-radius: 3px 3px 0 0; font: 800 10px var(--f-body); letter-spacing: .12em; text-transform: uppercase; margin-inline: 4px; }
+.diary-months { width: 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 14px 22px; margin-top: 16px; }
+.dm { font-size: 17px; margin-bottom: 6px; }
+.dm small { font-family: var(--f-body); font-weight: 600; font-size: 13px; color: var(--muted); }
+.diary-months .diary-list { margin-top: 0; }
