@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Minha Estante</title>
+<meta name="description" content="Biblioteca pessoal: escaneie o ISBN do livro e catalogue sua estante.">
+<meta name="theme-color" content="#1d5a47">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Estante">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,500;7..72,700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <div class="eyebrow">Biblioteca pessoal</div>
+      <h1>Minha Estante</h1>
+      <div class="stats" id="stats">Carregando seus livros…</div>
+    </div>
+    <div class="actions">
+      <button class="btn" id="menuBtn" aria-haspopup="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
+        Backup
+      </button>
+      <button class="btn primary" id="addBtn">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8M10 8v8M13 8v8M17 8v8"/></svg>
+        Adicionar livro
+      </button>
+    </div>
+  </header>
+
+  <div id="backupNag" class="notice warn" hidden></div>
+
+  <div class="toolbar" id="toolbar" hidden>
+    <div class="search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <label class="vh" for="q">Buscar</label>
+      <input id="q" type="search" placeholder="Buscar por título, autor, ISBN, local…">
+    </div>
+    <label class="vh" for="sort">Ordenar</label>
+    <select id="sort" class="sort">
+      <option value="recent">Mais recentes</option>
+      <option value="title">Título (A–Z)</option>
+      <option value="author">Autor (A–Z)</option>
+      <option value="year">Ano de publicação</option>
+      <option value="location">Local</option>
+    </select>
+  </div>
+  <div class="chips" id="chips" hidden></div>
+
+  <main id="shelf"></main>
+
+  <footer class="foot-note">Seus livros ficam salvos só neste aparelho, neste navegador. Faça backup de vez em quando.</footer>
+</div>
+
+<input type="file" id="photoIn" accept="image/*" capture="environment" hidden>
+<input type="file" id="galIn" accept="image/*" hidden>
+<input type="file" id="coverIn" accept="image/*" capture="environment" hidden>
+<input type="file" id="importIn" accept=".json,application/json" hidden>
+
+<dialog class="sheet" id="sheet"><div class="sheet-in" id="sheetBody"></div></dialog>
+
+<script src="vendor/zxing-0.21.3.min.js" defer></script>
+<script src="app.js" defer></script>
+</body>
+</html>

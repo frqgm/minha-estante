@@ -1,0 +1,18 @@
+# Minha Estante
+
+Biblioteca pessoal que roda no navegador. Aponte a câmera para o código de barras do livro: o app lê o ISBN, busca os dados na internet e guarda o livro na sua estante.
+
+## Como funciona
+
+- **Leitura do ISBN**: câmera ao vivo, foto ou digitação.
+- **Busca dos dados**: [BrasilAPI](https://brasilapi.com.br) (inclui bases brasileiras), Google Books e Open Library, consultados ao mesmo tempo.
+- **Organização**: situação (para ler, lendo, lido, emprestado), nota, local na estante, para quem emprestou, anotações, busca e filtros.
+- **Privacidade**: os livros ficam salvos só no navegador do aparelho (IndexedDB). Nada é enviado a servidor algum além da busca pelo ISBN.
+- **Backup**: exporte um arquivo `.json` (para restaurar ou levar a outro aparelho) ou uma planilha `.csv`.
+- **App no celular**: no navegador, use "Adicionar à tela inicial" para abrir como um app, inclusive sem internet.
+
+## Arquivos
+
+- `index.html`, `style.css`, `app.js`: o app.
+- `sw.js`, `manifest.webmanifest`, `icons/`: instalação como app e uso offline.
+- `vendor/zxing-0.21.3.min.js`: leitor de código de barras [ZXing](https://github.com/zxing-js/library) (licença Apache 2.0, em `vendor/zxing-LICENSE`).
