@@ -68,7 +68,7 @@
     return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null;
   };
 
-  const APP_VERSION = "2026-12-01b (capa pela câmera do site)";
+  const APP_VERSION = "2026-12-01c (recorte da capa)";
   // Datas locais no formato aaaa-mm-dd
   const pad = n => String(n).padStart(2, "0");
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
@@ -1519,14 +1519,13 @@
       const ox = view.left + (view.width - vw * k) / 2, oy = view.top + (view.height - vh * k) / 2;
       const sx = Math.max(0, (fr.left - ox) / k), sy = Math.max(0, (fr.top - oy) / k);
       const cw = Math.min(vw - sx, fr.width / k), ch = Math.min(vh - sy, fr.height / k);
-      const outH = Math.min(900, Math.round(ch)), outW = Math.round(outH * cw / ch);
+      // Guarda a foto inteira (até 1600 px) e abre o recorte já no retângulo que estava na tela
+      const f = Math.min(1, 1600 / Math.max(vw, vh));
       const c = document.createElement("canvas");
-      c.width = outW; c.height = outH;
-      c.getContext("2d").drawImage(video, sx, sy, cw, ch, 0, 0, outW, outH);
-      const data = c.toDataURL("image/jpeg", 0.8);
-      c.width = c.height = 0;
+      c.width = Math.round(vw * f); c.height = Math.round(vh * f);
+      c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
       close();
-      onDone(data);
+      openCropper(c, onDone, { x: sx * f, y: sy * f, w: cw * f, h: ch * f });
     } });
     const overlay = h("div", { class: "covercam", role: "dialog", "aria-label": "Foto da capa" },
       h("div", { class: "cc-view" }, video, frame, msg),
@@ -1545,6 +1544,101 @@
         snap.disabled = false;
       })
       .catch(() => { msg.textContent = "Não consegui abrir a câmera. Use a Galeria, ou permita a câmera para este site nas configurações do navegador."; });
+  }
+
+  // ---------- Recorte da capa ----------
+  // Mostra a foto com um retângulo ajustável: arrastar os cantos muda o tamanho, arrastar o meio move.
+  function openCropper(srcCanvas, onDone, init) {
+    let img = srcCanvas;
+    const defaultRect = () => {
+      // Começa com um retângulo 2:3 no centro, ocupando boa parte da foto
+      let hh = img.height * 0.8, ww = hh * 2 / 3;
+      if (ww > img.width * 0.9) { ww = img.width * 0.9; hh = ww * 1.5; }
+      return { x: (img.width - ww) / 2, y: (img.height - hh) / 2, w: ww, h: hh };
+    };
+    let rect = init && init.w > 20 && init.h > 20 ? { ...init } : defaultRect();
+    const cv = document.createElement("canvas");
+    cv.className = "cr-img";
+    const handles = ["nw", "n", "ne", "e", "se", "s", "sw", "w"].map(c => h("span", { class: "cr-h " + c, "data-h": c }));
+    const box = h("div", { class: "cr-box", "data-h": "move" }, ...handles);
+    const stage = h("div", { class: "cr-stage" }, cv, box);
+    const overlay = h("div", { class: "covercam cropper", role: "dialog", "aria-label": "Recortar a capa" },
+      h("div", { class: "cr-top" }, "Arraste os cantos até a borda da capa"),
+      stage,
+      h("div", { class: "cc-bar" },
+        h("button", { class: "btn", onclick: () => overlay.remove() }, "Cancelar"),
+        h("button", { class: "btn", onclick: rotate }, "Girar"),
+        h("button", { class: "btn primary", onclick: confirm }, "Usar recorte")));
+    (sheet.open ? sheet : document.body).append(overlay);
+
+    let scale = 1, offX = 0, offY = 0;
+    function layout() {
+      const sw = stage.clientWidth, sh = stage.clientHeight;
+      if (!sw || !sh) return;
+      scale = Math.min(sw / img.width, sh / img.height);
+      const w = Math.round(img.width * scale), hgt = Math.round(img.height * scale);
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      cv.width = Math.round(w * dpr); cv.height = Math.round(hgt * dpr);
+      cv.style.width = w + "px"; cv.style.height = hgt + "px";
+      offX = (sw - w) / 2; offY = (sh - hgt) / 2;
+      cv.style.left = offX + "px"; cv.style.top = offY + "px";
+      cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+      drawBox();
+    }
+    function drawBox() {
+      box.style.left = offX + rect.x * scale + "px"; box.style.top = offY + rect.y * scale + "px";
+      box.style.width = rect.w * scale + "px"; box.style.height = rect.h * scale + "px";
+    }
+    function rotate() {
+      const c = document.createElement("canvas");
+      c.width = img.height; c.height = img.width;
+      const ctx = c.getContext("2d");
+      ctx.translate(c.width / 2, c.height / 2); ctx.rotate(Math.PI / 2); ctx.drawImage(img, -img.width / 2, -img.height / 2);
+      img = c; rect = defaultRect(); layout();
+    }
+    function confirm() {
+      const outH = Math.min(900, Math.round(rect.h)), outW = Math.max(1, Math.round(outH * rect.w / rect.h));
+      const c = document.createElement("canvas");
+      c.width = outW; c.height = outH;
+      c.getContext("2d").drawImage(img, rect.x, rect.y, rect.w, rect.h, 0, 0, outW, outH);
+      const data = c.toDataURL("image/jpeg", 0.82);
+      c.width = c.height = 0;
+      overlay.remove();
+      onDone(data);
+    }
+    // Arrastar
+    let drag = null;
+    stage.addEventListener("pointerdown", e => {
+      const mode = e.target.getAttribute && e.target.getAttribute("data-h");
+      if (!mode) return;
+      e.preventDefault();
+      stage.setPointerCapture(e.pointerId);
+      drag = { mode, x: e.clientX, y: e.clientY, r: { ...rect }, id: e.pointerId };
+    });
+    stage.addEventListener("pointermove", e => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const dx = (e.clientX - drag.x) / scale, dy = (e.clientY - drag.y) / scale;
+      const r = { ...drag.r }, min = Math.max(30, 40 / scale);
+      const W = img.width, H = img.height;
+      if (drag.mode === "move") {
+        r.x = Math.min(Math.max(0, r.x + dx), W - r.w);
+        r.y = Math.min(Math.max(0, r.y + dy), H - r.h);
+      } else {
+        let x1 = r.x, y1 = r.y, x2 = r.x + r.w, y2 = r.y + r.h;
+        if (drag.mode.includes("w")) x1 = Math.min(Math.max(0, x1 + dx), x2 - min);
+        if (drag.mode.includes("e")) x2 = Math.max(Math.min(W, x2 + dx), x1 + min);
+        if (drag.mode.includes("n")) y1 = Math.min(Math.max(0, y1 + dy), y2 - min);
+        if (drag.mode.includes("s")) y2 = Math.max(Math.min(H, y2 + dy), y1 + min);
+        Object.assign(r, { x: x1, y: y1, w: x2 - x1, h: y2 - y1 });
+      }
+      rect = r; drawBox();
+    });
+    const end = () => { drag = null; };
+    stage.addEventListener("pointerup", end);
+    stage.addEventListener("pointercancel", end);
+    const onResize = () => { if (!overlay.isConnected) { window.removeEventListener("resize", onResize); return; } layout(); };
+    window.addEventListener("resize", onResize);
+    requestAnimationFrame(layout);
   }
 
   // ---------- Formulário ----------
@@ -1979,11 +2073,10 @@
     if (!f || !coverTarget) return;
     let bmp = null;
     try {
-      bmp = await loadBitmap(f, 900);
-      const c = drawScaled(bmp, 600);
+      bmp = await loadBitmap(f, 1600);
+      const c = drawScaled(bmp, 1600);
       freeBitmap(bmp); bmp = null;
-      coverTarget(c.toDataURL("image/jpeg", 0.8));
-      c.width = c.height = 0;
+      openCropper(c, coverTarget);
     } catch { toast("Não consegui abrir essa foto. Tente de novo ou escolha outra."); }
     finally { freeBitmap(bmp); }
   }

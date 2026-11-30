@@ -1,6 +1,6 @@
 // Guarda os arquivos do app para abrir sem internet. Busca de livros sempre vai à rede.
-const CACHE = "estante-v8";
-const SHELL = ["./", "index.html", "style.css?v=9", "app.js?v=9", "vendor/zxing-0.21.3.min.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png"];
+const CACHE = "estante-v9";
+const SHELL = ["./", "index.html", "style.css?v=10", "app.js?v=10", "vendor/zxing-0.21.3.min.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png"];
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

@@ -405,3 +405,20 @@ input.f[type="date"] { min-height: 44px; }
 .cc-snap { all: unset; cursor: pointer; width: 68px; height: 68px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 4px #000, 0 0 0 7px #fff; flex: none; }
 .cc-snap:disabled { opacity: .4; cursor: default; }
 .cc-snap:focus-visible { outline: 3px solid var(--brass-hi); outline-offset: 6px; }
+
+/* Recorte da capa */
+.cropper .cr-top { color: #fff; text-align: center; font-weight: 700; font-size: 14px; padding: 14px 16px 6px; }
+.cr-stage { position: relative; flex: 1; min-height: 0; margin: 8px 16px; touch-action: none; user-select: none; -webkit-user-select: none; }
+.cr-img { position: absolute; display: block; }
+.cr-box { position: absolute; border: 2px solid #fff; box-shadow: 0 0 0 9999px rgba(0,0,0,.55); cursor: move; touch-action: none; }
+.cr-box::before, .cr-box::after { content: ""; position: absolute; pointer-events: none; border: 0 dashed rgba(255,255,255,.45); }
+.cr-box::before { left: 33.3%; right: 33.3%; top: 0; bottom: 0; border-width: 0 1px; }
+.cr-box::after { top: 33.3%; bottom: 33.3%; left: 0; right: 0; border-width: 1px 0; }
+.cr-h { position: absolute; width: 34px; height: 34px; touch-action: none; z-index: 1; }
+.cr-h::after { content: ""; position: absolute; left: 50%; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px; background: #fff; border-radius: 50%; box-shadow: 0 1px 4px rgba(0,0,0,.6); pointer-events: none; }
+.cr-h.nw { left: -17px; top: -17px; cursor: nwse-resize; } .cr-h.se { right: -17px; bottom: -17px; cursor: nwse-resize; }
+.cr-h.ne { right: -17px; top: -17px; cursor: nesw-resize; } .cr-h.sw { left: -17px; bottom: -17px; cursor: nesw-resize; }
+.cr-h.n { left: 50%; top: -17px; margin-left: -17px; cursor: ns-resize; } .cr-h.s { left: 50%; bottom: -17px; margin-left: -17px; cursor: ns-resize; }
+.cr-h.e { top: 50%; right: -17px; margin-top: -17px; cursor: ew-resize; } .cr-h.w { top: 50%; left: -17px; margin-top: -17px; cursor: ew-resize; }
+.cr-h.n::after, .cr-h.s::after, .cr-h.e::after, .cr-h.w::after { width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 3px; }
+.cropper .cc-bar, .cropper .cr-top { position: relative; z-index: 3; background: #000; }
