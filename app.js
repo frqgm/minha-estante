@@ -68,6 +68,7 @@
     return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null;
   };
 
+  const APP_VERSION = "2026-12-01 (capa pela câmera do site)";
   // Datas locais no formato aaaa-mm-dd
   const pad = n => String(n).padStart(2, "0");
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
@@ -1495,6 +1496,54 @@
       err, h("div", { class: "row" }, go));
   }
 
+  // ---------- Foto da capa pela câmera dentro do site ----------
+  // Abrir o app de câmera do celular faz alguns Android fecharem o navegador por falta de memória;
+  // por isso a foto é tirada aqui mesmo, com a câmera ao vivo, sem sair da página.
+  function openCoverCamera(onDone) {
+    const fromGallery = () => { close(); coverTarget = onDone; $("coverGal").click(); };
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { coverTarget = onDone; $("coverGal").click(); return; }
+    let stream = null;
+    const video = h("video", { muted: true, autoplay: true });
+    video.setAttribute("playsinline", "");
+    const msg = h("div", { class: "cc-msg" }, "Abrindo a câmera…");
+    const frame = h("div", { class: "cc-frame" });
+    const snap = h("button", { class: "cc-snap", "aria-label": "Tirar foto", disabled: true, onclick: () => {
+      const vw = video.videoWidth, vh = video.videoHeight;
+      if (!vw) return;
+      // Recorta exatamente o retângulo mostrado na tela (o vídeo aparece com object-fit: cover)
+      const view = video.getBoundingClientRect(), fr = frame.getBoundingClientRect();
+      const k = Math.max(view.width / vw, view.height / vh);
+      const ox = view.left + (view.width - vw * k) / 2, oy = view.top + (view.height - vh * k) / 2;
+      const sx = Math.max(0, (fr.left - ox) / k), sy = Math.max(0, (fr.top - oy) / k);
+      const cw = Math.min(vw - sx, fr.width / k), ch = Math.min(vh - sy, fr.height / k);
+      const outH = Math.min(900, Math.round(ch)), outW = Math.round(outH * cw / ch);
+      const c = document.createElement("canvas");
+      c.width = outW; c.height = outH;
+      c.getContext("2d").drawImage(video, sx, sy, cw, ch, 0, 0, outW, outH);
+      const data = c.toDataURL("image/jpeg", 0.8);
+      c.width = c.height = 0;
+      close();
+      onDone(data);
+    } });
+    const overlay = h("div", { class: "covercam", role: "dialog", "aria-label": "Foto da capa" },
+      h("div", { class: "cc-view" }, video, frame, msg),
+      h("div", { class: "cc-bar" },
+        h("button", { class: "btn", onclick: () => close() }, "Cancelar"),
+        snap,
+        h("button", { class: "btn", onclick: fromGallery }, "Galeria")));
+    function close() { if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; overlay.remove(); }
+    (sheet.open ? sheet : document.body).append(overlay);
+    navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } })
+      .then(async st => {
+        if (!overlay.isConnected) { st.getTracks().forEach(t => t.stop()); return; }
+        stream = st; video.srcObject = st;
+        try { await video.play(); } catch {}
+        msg.textContent = "Enquadre a capa dentro do retângulo";
+        snap.disabled = false;
+      })
+      .catch(() => { msg.textContent = "Não consegui abrir a câmera. Use a Galeria, ou permita a câmera para este site nas configurações do navegador."; });
+  }
+
   // ---------- Formulário ----------
   function openForm(b, src) {
     const isNew = !b.id;
@@ -1537,7 +1586,7 @@
     // Capa
     const coverBox = h("div", {}, coverEl(b, true));
     const coverBtn = h("button", { class: "btn", type: "button", style: "width:110px;font-size:13px;padding:8px",
-      onclick: () => { coverTarget = setCover; $("coverIn").click(); } }, "Foto da capa");
+      onclick: () => openCoverCamera(setCover) }, "Foto da capa");
     function setCover(dataUrl) {
       st.coverData = dataUrl;
       coverBox.replaceChildren(h("div", { class: "cover" }, h("img", { src: dataUrl, alt: "" })));
@@ -1847,7 +1896,7 @@
     const item = (title, desc, onclick, disabled) => h("button", { class: "btn block", type: "button", onclick, disabled },
       h("span", { style: "text-align:left" }, title, h("small", {}, desc)));
     const markDone = () => { ls.set("lastBackup", String(Date.now())); renderBackupNag(); };
-    showSheet(head("Mais opções"),
+    showSheet(head("Mais opções"), h("p", { class: "hint" }, "Versão do app: " + APP_VERSION),
       h("div", { class: "menu" },
         item("Nuvem (sincronizar aparelhos)", sync.cfg ? `Conectado a ${sync.cfg.repo}. Estante ${syncAgo()}.` : "Veja seus livros em mais de um aparelho, guardados num repositório privado do seu GitHub.", openSync),
         item("Empréstimos", (() => { const n = currentLoans().length; return n ? `${n} ${n === 1 ? "livro emprestado" : "livros emprestados"} agora. Veja há quanto tempo e o histórico.` : "Nenhum livro emprestado agora. Veja o histórico."; })(), openLoans),
@@ -1904,7 +1953,9 @@
   let coverTarget = null;
   $("photoIn").addEventListener("change", e => { const f = e.target.files[0]; e.target.value = ""; onPhoto(f); });
   $("galIn").addEventListener("change", e => { const f = e.target.files[0]; e.target.value = ""; onPhoto(f); });
-  $("coverIn").addEventListener("change", async e => {
+  $("coverGal").addEventListener("change", e => onCoverFile(e));
+  $("coverIn").addEventListener("change", e => onCoverFile(e));
+  async function onCoverFile(e) {
     const f = e.target.files[0]; e.target.value = "";
     if (!f || !coverTarget) return;
     let bmp = null;
@@ -1916,7 +1967,7 @@
       c.width = c.height = 0;
     } catch { toast("Não consegui abrir essa foto. Tente de novo ou escolha outra."); }
     finally { freeBitmap(bmp); }
-  });
+  }
   $("importIn").addEventListener("change", e => { const f = e.target.files[0]; e.target.value = ""; if (f) importBackup(f); });
   $("addBtn").addEventListener("click", openAdd);
   $("menuBtn").addEventListener("click", openMore);
