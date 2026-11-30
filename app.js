@@ -73,6 +73,7 @@
     view: "estante", status: "todos", saleStatus: "ativos",
     q: "", sort: "recent",
     facets: {}, minRating: 0,
+    groupBy: "cat", mode: "spines",
   };
 
   // ---------- Armazenamento (IndexedDB) ----------
@@ -392,9 +393,24 @@
     }
     return b.coverUrl || null;
   }
-  function hue(s) { let x = 0; for (const ch of String(s)) x = (x * 31 + ch.charCodeAt(0)) >>> 0; return x % 360; }
+  // Cores de lombada (tecido de encadernação). Cada livro ganha sempre a mesma, a partir do seu id.
+  const SPINE_COLORS = ["#7b2d2d", "#1f3a5f", "#2f5d4a", "#c9a227", "#5b3a6b", "#b5562f", "#2a6f73", "#e9dfc4",
+    "#3b3b3b", "#8c4a5a", "#4f6b2f", "#d98b5f", "#274b7a", "#a33b55", "#efe3b8", "#556b6b"];
+  function hashStr(s) { let x = 2166136261; for (const ch of String(s)) { x ^= ch.charCodeAt(0); x = Math.imul(x, 16777619); } return x >>> 0; }
+  function textOn(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) > 150 ? "#2a1a0c" : "#fbf3e2";
+  }
+  function looks(b) {
+    const k = hashStr(b.id || b.isbn || b.title || "?");
+    const c = SPINE_COLORS[k % SPINE_COLORS.length];
+    const t = textOn(c);
+    const light = t === "#2a1a0c";
+    return { k, c, t, band: light ? "rgba(90,60,20,.55)" : "rgba(240,200,110,.8)", band2: light ? "rgba(0,0,0,.12)" : "rgba(255,255,255,.14)" };
+  }
   function genCover(b, small) {
-    const g = h("div", { class: "gen", style: `--h:${hue(b.title || b.isbn || "?")}` },
+    const L = looks(b);
+    const g = h("div", { class: "gen", style: `--c:${L.c};--t:${L.t}` },
       h("div", {}, h("div", { class: "gt" }, b.title || "Sem título"), h("div", { class: "rule" })),
       h("div", { class: "ga" }, (b.authors || []).join(", ")));
     if (small) g.querySelector(".gt").style.fontSize = "12px";
@@ -515,9 +531,13 @@
         onclick: () => { state.status = s.id; render(); } }, s.label, h("span", { class: "n" }, s.n))));
     }
 
+    $("groupBy").value = state.groupBy;
+    $("viewSpines").setAttribute("aria-pressed", String(state.mode === "spines"));
+    $("viewCovers").setAttribute("aria-pressed", String(state.mode === "covers"));
+    $("legend").hidden = true;
+
     if (all.length === 0) {
-      shelf.append(h("section", { class: "empty" },
-        h("h2", {}, "Sua estante está vazia"),
+      shelf.append(emptyCase("Estante nova", "Sua estante está vazia",
         h("ol", {},
           h("li", {}, "Toque em Adicionar livro e aponte a câmera para o código de barras na contracapa."),
           h("li", {}, "O app lê o ISBN e busca título, autor, editora, ano e capa na internet."),
@@ -528,8 +548,7 @@
       return;
     }
     if (state.view === "desapego" && saleBooks.length === 0) {
-      shelf.append(h("section", { class: "empty" },
-        h("h2", {}, "Nenhum livro no desapego"),
+      shelf.append(emptyCase("Desapego", "Nenhum livro no desapego",
         h("ol", {},
           h("li", {}, "Abra um livro da estante e ligue a opção Colocar no desapego."),
           h("li", {}, "Escolha se é venda, troca ou doação, o preço e o estado do livro."),
@@ -542,32 +561,99 @@
         h("button", { class: "linkbtn", onclick: clearFilters }, "Limpar filtros")));
       return;
     }
-    shelf.append(h("div", { class: "grid" }, list.map(card)));
+    shelf.append(shelvesEl(list));
+    $("legend").hidden = false;
   }
 
-  function card(b) {
-    const cov = coverEl(b);
-    if (b.rating) cov.append(h("span", { class: "badge", "aria-label": `Nota ${b.rating} de 5` }, "★ " + b.rating));
-    let pill, extra = null, done = false;
-    if (state.view === "desapego") {
-      const s = b.sale.status || "disponivel";
-      done = s === "concluido";
-      pill = h("span", { class: "pill s-" + s }, lbl(SALE_STATUS, s));
-      const priceTxt = b.sale.mode === "doacao" ? "Doação"
-        : b.sale.mode === "troca" ? "Troca"
-        : [money(done && b.sale.finalPrice != null ? b.sale.finalPrice : b.sale.price), b.sale.mode === "venda-ou-troca" ? "ou troca" : ""].filter(Boolean).join(" ") || lbl(SALE_MODES, b.sale.mode);
-      extra = h("div", { class: "price" }, priceTxt);
-    } else {
-      const st = b.status || "para-ler";
-      pill = h("span", { class: "pill s-" + st }, statusLabel(st));
-      if (saleActive(b)) cov.append(h("span", { class: "tag-sale" }, "Desapego"));
+  function emptyCase(plate, title, ...kids) {
+    return h("div", { class: "shelves" }, h("section", { class: "unit" },
+      h("div", { class: "plate" }, h("span", {}, plate)),
+      h("div", { class: "case empty-case" }, h("div", { class: "books" },
+        h("div", { class: "note" }, h("h2", {}, title), ...kids)))));
+  }
+
+  // ---------- Prateleiras ----------
+  const NO_GROUP = { cat: "Sem categoria", location: "Sem local definido", author: "Autor desconhecido" };
+  function groupOf(b) {
+    if (state.groupBy === "none") return state.view === "desapego" ? "Desapego" : "Minha estante";
+    if (state.groupBy === "status") {
+      return state.view === "desapego" ? lbl(SALE_STATUS, b.sale.status || "disponivel") : statusLabel(b.status || "para-ler");
     }
-    return h("button", { class: "book" + (done ? " done" : ""), onclick: () => openForm(b, null), "aria-label": b.title || "Sem título" },
-      cov,
-      h("div", { class: "meta" },
-        h("div", { class: "t" }, b.title || "Sem título"),
-        h("div", { class: "a" }, (b.authors || []).join(", ") || "Autor desconhecido"),
-        extra, pill));
+    if (state.groupBy === "cat") return (b.categories && b.categories[0]) || NO_GROUP.cat;
+    if (state.groupBy === "location") return b.location || NO_GROUP.location;
+    if (state.groupBy === "author") return (b.authors && b.authors[0]) || NO_GROUP.author;
+    return "Minha estante";
+  }
+  function groupOrder(names) {
+    const fixed = state.groupBy === "status" ? (state.view === "desapego" ? SALE_STATUS : STATUS).map(s => s.label)
+      : state.groupBy === "cat" ? state.cats : [];
+    const rank = n => { const i = fixed.indexOf(n); return i < 0 ? 1e6 : i; };
+    const last = NO_GROUP[state.groupBy];
+    return names.sort((a, b) => (a === last) - (b === last) || rank(a) - rank(b) || coll.compare(a, b));
+  }
+  function shelvesEl(list) {
+    const groups = new Map();
+    for (const b of list) { const g = groupOf(b); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(b); }
+    return h("div", { class: "shelves" }, groupOrder([...groups.keys()]).map(name => {
+      const books = groups.get(name);
+      return h("section", { class: "unit" + (books.length > 9 ? " big" : ""), "aria-label": `${name}, ${books.length} ${books.length === 1 ? "livro" : "livros"}` },
+        h("div", { class: "plate" }, h("span", {}, name), h("small", {}, books.length)),
+        h("div", { class: "case" }, h("div", { class: "books" }, books.map(b => state.mode === "covers" ? faceSlot(b) : spineSlot(b)))));
+    }));
+  }
+
+  const lastName = b => { const a = (b.authors || [])[0]; return a ? a.trim().split(/\s+/).pop() : ""; };
+  function saleShort(sale) {
+    const p = sale.price != null ? "R$ " + (Number.isInteger(sale.price) ? sale.price : sale.price.toFixed(2).replace(".", ",")) : "";
+    if (sale.mode === "doacao") return "doação";
+    if (sale.mode === "troca") return "troca";
+    if (sale.mode === "venda-ou-troca") return p ? p + " ou troca" : "venda ou troca";
+    return p || "à venda";
+  }
+  function doneWord(sale) {
+    if (sale.mode === "doacao") return "doado";
+    if (sale.mode === "troca" || (sale.got && sale.finalPrice == null)) return "trocado";
+    return "vendido";
+  }
+  function bookState(b) {
+    const st = b.status || "para-ler";
+    const done = !!(b.sale && b.sale.status === "concluido");
+    const away = state.view === "desapego" ? done : st === "emprestado";
+    const showTag = !!b.sale && !done;
+    return { st, done, away, showTag, reading: st === "lendo" && !away, read: st === "lido" && !away };
+  }
+  function ariaFor(b, S) {
+    const parts = [b.title || "Sem título"];
+    if ((b.authors || []).length) parts.push(b.authors.join(", "));
+    if (state.view === "desapego") parts.push(lbl(SALE_STATUS, b.sale.status), saleShort(b.sale));
+    else { parts.push(statusLabel(S.st) + (S.st === "emprestado" && b.lentTo ? " para " + b.lentTo : "")); if (S.showTag) parts.push("no desapego"); }
+    return parts.join(", ");
+  }
+  function spineSlot(b) {
+    const L = looks(b), S = bookState(b);
+    const w = b.pages ? Math.max(24, Math.min(60, Math.round(18 + b.pages / 16))) : 26 + ((L.k >> 4) % 18);
+    const hgt = 150 + ((L.k >> 9) % 40);
+    const cls = ["spine", "b" + ((L.k >> 13) % 4), w >= 44 ? "wide" : w <= 28 ? "thin" : "", w >= 38 && hgt >= 172 ? "two" : "", S.reading ? "reading" : "", S.away ? "away" : ""].filter(Boolean).join(" ");
+    const bottom = S.away
+      ? (state.view === "desapego" ? doneWord(b.sale) : (b.lentTo ? "com " + b.lentTo : "emprestado"))
+      : lastName(b);
+    const el = h("button", {
+      class: cls, title: b.title || "", "aria-label": ariaFor(b, S), onclick: () => openForm(b, null),
+      style: `--c:${L.c};--t:${L.t};--band:${L.band};--band2:${L.band2};width:${w}px;height:${hgt}px`,
+    },
+      h("span", { class: "st" }, b.title || "Sem título"),
+      S.read ? h("span", { class: "star", "aria-hidden": "true" }, "★") : null,
+      h("span", { class: "sa" }, bottom));
+    if (S.showTag) el.append(h("span", { class: "ptag", "aria-hidden": "true" }, saleShort(b.sale).replace(" ou troca", "")));
+    return h("div", { class: "slot" }, el);
+  }
+  function faceSlot(b) {
+    const S = bookState(b);
+    const el = h("button", { class: "face" + (S.away ? " away" : "") + (S.reading ? " reading" : ""), title: b.title || "",
+      "aria-label": ariaFor(b, S), onclick: () => openForm(b, null) }, coverEl(b, true));
+    if (S.away) el.append(h("span", { class: "lent" }, state.view === "desapego" ? doneWord(b.sale) : (b.lentTo ? "com " + b.lentTo : "emprestado")));
+    if (S.showTag) el.append(h("span", { class: "ptag", "aria-hidden": "true" }, saleShort(b.sale)));
+    return h("div", { class: "slot facing" }, el);
   }
 
   function renderActiveFilters() {
@@ -1140,6 +1226,11 @@
   $("tabDesapego").addEventListener("click", () => { state.view = "desapego"; render(); });
   $("q").addEventListener("input", e => { state.q = e.target.value.trim(); render(); });
   $("sort").addEventListener("change", e => { state.sort = e.target.value; render(); });
+  state.groupBy = ls.get("groupBy") || "cat";
+  state.mode = ls.get("mode") === "covers" ? "covers" : "spines";
+  $("groupBy").addEventListener("change", e => { state.groupBy = e.target.value; ls.set("groupBy", state.groupBy); render(); });
+  $("viewSpines").addEventListener("click", () => { state.mode = "spines"; ls.set("mode", "spines"); render(); });
+  $("viewCovers").addEventListener("click", () => { state.mode = "covers"; ls.set("mode", "covers"); render(); });
 
   if ("serviceWorker" in navigator && location.protocol === "https:") {
     navigator.serviceWorker.register("sw.js").catch(() => {});

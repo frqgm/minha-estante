@@ -5,21 +5,21 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Minha Estante</title>
 <meta name="description" content="Biblioteca pessoal: escaneie o ISBN do livro e catalogue sua estante.">
-<meta name="theme-color" content="#1d5a47">
+<meta name="theme-color" content="#7a4a26">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Estante">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,500;7..72,700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght,SOFT@9..144,500..800,100&family=Nunito:wght@400;600;700;800&family=IBM+Plex+Mono:wght@500&display=swap">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div class="wrap">
   <header class="top">
     <div>
-      <div class="eyebrow">Biblioteca pessoal</div>
+      <div class="eyebrow">Ex libris · biblioteca pessoal</div>
       <h1>Minha Estante</h1>
       <div class="stats" id="stats">Carregando seus livros…</div>
     </div>
@@ -58,6 +58,18 @@
       <option value="location">Local</option>
       <option value="price" hidden>Preço</option>
     </select>
+    <label class="vh" for="groupBy">Agrupar prateleiras</label>
+    <select id="groupBy" class="sort">
+      <option value="cat">Prateleiras por categoria</option>
+      <option value="location">Prateleiras por local</option>
+      <option value="status">Prateleiras por situação</option>
+      <option value="author">Prateleiras por autor</option>
+      <option value="none">Uma estante só</option>
+    </select>
+    <div class="viewtoggle" role="group" aria-label="Ver livros como">
+      <button id="viewSpines" aria-pressed="true">Lombadas</button>
+      <button id="viewCovers" aria-pressed="false">Capas</button>
+    </div>
     <button class="btn" id="filterBtn">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18l-7 8v6l-4-2v-4z"/></svg>
       Filtros <span class="count" id="filterCount" hidden></span>
@@ -67,6 +79,13 @@
   <div class="active-filters" id="activeFilters" hidden></div>
 
   <main id="shelf"></main>
+
+  <div class="legend" id="legend" hidden>
+    <span><i class="lg ribbon"></i>Lendo</span>
+    <span><i class="lg star"></i>Lido</span>
+    <span><i class="lg away"></i>Emprestado</span>
+    <span><i class="lg tag"></i>No desapego</span>
+  </div>
 
   <footer class="foot-note">Seus livros ficam salvos só neste aparelho, neste navegador. Faça backup de vez em quando.</footer>
 </div>
