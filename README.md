@@ -6,7 +6,9 @@ Biblioteca pessoal que roda no navegador. Aponte a câmera para o código de bar
 
 - **Leitura do ISBN**: câmera ao vivo, foto ou digitação.
 - **Busca dos dados**: [BrasilAPI](https://brasilapi.com.br) (inclui bases brasileiras), Google Books e Open Library, consultados ao mesmo tempo.
-- **Organização**: situação (para ler, lendo, lido, emprestado), nota, local na estante, para quem emprestou, anotações, busca e filtros.
+- **Organização**: categorias suas (sugeridas a partir dos gêneros que vêm da internet), situação (para ler, lendo, lido, emprestado), nota, local na estante, para quem emprestou e anotações.
+- **Filtros**: categoria, autor, editora, local, idioma, década, nota, empréstimo e desapego, combináveis entre si.
+- **Desapego**: separe livros para venda, troca ou doação, com preço, estado e situação (disponível, reservado, concluído), acompanhe o valor anunciado e recebido e copie a lista pronta para divulgar.
 - **Privacidade**: os livros ficam salvos só no navegador do aparelho (IndexedDB). Nada é enviado a servidor algum além da busca pelo ISBN.
 - **Backup**: exporte um arquivo `.json` (para restaurar ou levar a outro aparelho) ou uma planilha `.csv`.
 - **App no celular**: no navegador, use "Adicionar à tela inicial" para abrir como um app, inclusive sem internet.

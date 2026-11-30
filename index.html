@@ -25,8 +25,8 @@
     </div>
     <div class="actions">
       <button class="btn" id="menuBtn" aria-haspopup="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
-        Backup
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>
+        Mais
       </button>
       <button class="btn primary" id="addBtn">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8M10 8v8M13 8v8M17 8v8"/></svg>
@@ -35,7 +35,13 @@
     </div>
   </header>
 
+  <nav class="tabs" id="tabs" aria-label="Seções">
+    <button class="tab" id="tabEstante" aria-pressed="true">Estante</button>
+    <button class="tab" id="tabDesapego" aria-pressed="false">Desapego <span class="n" id="desapegoCount"></span></button>
+  </nav>
+
   <div id="backupNag" class="notice warn" hidden></div>
+  <div id="saleSummary" class="sale-summary" hidden></div>
 
   <div class="toolbar" id="toolbar" hidden>
     <div class="search">
@@ -50,9 +56,15 @@
       <option value="author">Autor (A–Z)</option>
       <option value="year">Ano de publicação</option>
       <option value="location">Local</option>
+      <option value="price" hidden>Preço</option>
     </select>
+    <button class="btn" id="filterBtn">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18l-7 8v6l-4-2v-4z"/></svg>
+      Filtros <span class="count" id="filterCount" hidden></span>
+    </button>
   </div>
   <div class="chips" id="chips" hidden></div>
+  <div class="active-filters" id="activeFilters" hidden></div>
 
   <main id="shelf"></main>
 

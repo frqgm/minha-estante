@@ -1,6 +1,7 @@
 (() => {
   "use strict";
 
+  // ---------- Constantes ----------
   const STATUS = [
     { id: "para-ler", label: "Para ler" },
     { id: "lendo", label: "Lendo" },
@@ -8,33 +9,102 @@
     { id: "emprestado", label: "Emprestado" },
   ];
   const statusLabel = id => (STATUS.find(s => s.id === id) || STATUS[0]).label;
-  const LANGS = { pt: "Português", "pt-BR": "Português", en: "Inglês", es: "Espanhol", fr: "Francês", it: "Italiano", de: "Alemão", ja: "Japonês" };
 
-  const state = { books: [], loaded: false, filter: "todos", q: "", sort: "recent" };
+  const SALE_MODES = [
+    { id: "venda", label: "Venda" },
+    { id: "troca", label: "Troca" },
+    { id: "venda-ou-troca", label: "Venda ou troca" },
+    { id: "doacao", label: "Doação" },
+  ];
+  const SALE_STATUS = [
+    { id: "disponivel", label: "Disponível" },
+    { id: "reservado", label: "Reservado" },
+    { id: "concluido", label: "Concluído" },
+  ];
+  const CONDITIONS = [
+    { id: "novo", label: "Novo" },
+    { id: "otimo", label: "Ótimo" },
+    { id: "bom", label: "Bom" },
+    { id: "regular", label: "Regular" },
+    { id: "desgastado", label: "Desgastado" },
+  ];
+  const lbl = (list, id) => (list.find(x => x.id === id) || {}).label || "";
+
+  const DEFAULT_CATS = [
+    "Romance e ficção", "Fantasia", "Ficção científica", "Suspense e policial", "Terror", "Clássicos", "Poesia",
+    "HQ e mangá", "Infantil e juvenil", "Biografia", "História", "Filosofia", "Ciências", "Negócios",
+    "Autoajuda", "Religião", "Técnicos e estudo", "Arte e design", "Culinária", "Viagem",
+  ];
+  // Traduz os gêneros que vêm da internet para categorias. Para cada gênero vale a primeira regra que bater.
+  const CAT_RULES = [
+    [/fantas/i, "Fantasia"],
+    [/science fiction|fic[cç][aã]o cient|sci-fi|dystop|distop/i, "Ficção científica"],
+    [/myster|thriller|crime|detective|suspense|policia/i, "Suspense e policial"],
+    [/horror|terror/i, "Terror"],
+    [/comic|graphic novel|mang[aá]|quadrinho|\bhqs?\b/i, "HQ e mangá"],
+    [/juvenile|young adult|children|infant|juvenil/i, "Infantil e juvenil"],
+    [/poetry|poesia|poems/i, "Poesia"],
+    [/biograph|memoir|biografia|mem[oó]rias/i, "Biografia"],
+    [/histor/i, "História"],
+    [/philosoph|filosof/i, "Filosofia"],
+    [/self-help|autoajuda|auto-ajuda|desenvolvimento pessoal|personal growth/i, "Autoajuda"],
+    [/business|econom|neg[oó]cio|administra|finan/i, "Negócios"],
+    [/religio|bible|b[ií]blia|christian|crist|esp[ií]rit|theolog|teolog/i, "Religião"],
+    [/computer|technolog|engineering|inform[aá]tica|programa|tecnolog|engenharia|education|study aids|did[aá]tic/i, "Técnicos e estudo"],
+    [/science|ci[eê]ncia|mathemat|matem[aá]t|physics|f[ií]sica|biolog|chemis|qu[ií]mic|nature|medic/i, "Ciências"],
+    [/\bart\b|arte|design|photograph|fotograf|architect|arquitet|music|m[uú]sica/i, "Arte e design"],
+    [/cook|culin|receita|gastronom/i, "Culinária"],
+    [/travel|viage|turismo/i, "Viagem"],
+    [/classic|cl[aá]ssico/i, "Clássicos"],
+    [/fiction|fic[cç][aã]o|romance|novel|literat|contos|short stories/i, "Romance e ficção"],
+  ];
+  const LANGS = { pt: "Português", "pt-BR": "Português", en: "Inglês", es: "Espanhol", fr: "Francês", it: "Italiano", de: "Alemão", ja: "Japonês" };
+  const brl = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+  const money = v => (v == null || v === "" || isNaN(v) ? "" : brl.format(v));
+  const parseMoney = s => {
+    const t = String(s || "").replace(/[^\d,.-]/g, "");
+    if (!t) return null;
+    const n = parseFloat(t.includes(",") ? t.replace(/\./g, "").replace(",", ".") : t);
+    return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null;
+  };
+
+  const state = {
+    books: [], cats: DEFAULT_CATS.slice(), loaded: false,
+    view: "estante", status: "todos", saleStatus: "ativos",
+    q: "", sort: "recent",
+    facets: {}, minRating: 0,
+  };
 
   // ---------- Armazenamento (IndexedDB) ----------
   const store = (() => {
     let dbp;
     const open = () => dbp || (dbp = new Promise((res, rej) => {
-      const r = indexedDB.open("minha-estante", 1);
-      r.onupgradeneeded = () => r.result.createObjectStore("books", { keyPath: "id" });
+      const r = indexedDB.open("minha-estante", 2);
+      r.onupgradeneeded = () => {
+        const db = r.result;
+        if (!db.objectStoreNames.contains("books")) db.createObjectStore("books", { keyPath: "id" });
+        if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta", { keyPath: "key" });
+      };
       r.onsuccess = () => res(r.result);
       r.onerror = () => rej(r.error);
     }));
-    const tx = async (mode, fn) => {
+    const tx = async (name, mode, fn) => {
       const db = await open();
       return new Promise((res, rej) => {
-        const t = db.transaction("books", mode);
-        const req = fn(t.objectStore("books"));
-        t.oncomplete = () => res(req ? req.result : undefined);
+        const t = db.transaction(name, mode);
+        const req = fn(t.objectStore(name));
+        t.oncomplete = () => res(req && "result" in req ? req.result : undefined);
         t.onerror = () => rej(t.error);
         t.onabort = () => rej(t.error);
       });
     };
     return {
-      all: () => tx("readonly", s => s.getAll()),
-      put: b => tx("readwrite", s => s.put(b)),
-      del: id => tx("readwrite", s => s.delete(id)),
+      all: () => tx("books", "readonly", s => s.getAll()),
+      put: b => tx("books", "readwrite", s => s.put(b)),
+      putMany: list => tx("books", "readwrite", s => { list.forEach(b => s.put(b)); return null; }),
+      del: id => tx("books", "readwrite", s => s.delete(id)),
+      getMeta: async k => { const r = await tx("meta", "readonly", s => s.get(k)); return r ? r.value : undefined; },
+      setMeta: (k, value) => tx("meta", "readwrite", s => s.put({ key: k, value })),
     };
   })();
   const ls = {
@@ -43,11 +113,15 @@
   };
 
   async function reload() {
-    try { state.books = await store.all(); }
-    catch { state.books = []; toast("Não foi possível abrir os dados salvos neste navegador."); }
+    try {
+      const [books, cats] = await Promise.all([store.all(), store.getMeta("categories")]);
+      state.books = books;
+      if (Array.isArray(cats)) state.cats = cats;
+    } catch { state.books = []; toast("Não foi possível abrir os dados salvos neste navegador."); }
     state.loaded = true;
     render();
   }
+  async function saveCats() { try { await store.setMeta("categories", state.cats); } catch {} }
 
   // ---------- DOM ----------
   function h(tag, props, ...kids) {
@@ -71,11 +145,13 @@
     s.innerHTML = inner; // apenas marcação fixa
     return s;
   }
+  const xIcon = () => svg('<path d="M6 6l12 12M18 6 6 18"/>');
   function toast(msg) {
     const t = h("div", { class: "toast", role: "status" }, msg);
     (sheet.open ? sheet : document.body).append(t);
     setTimeout(() => t.remove(), 3000);
   }
+  const fold = s => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
 
   // ---------- ISBN ----------
   function isbn13ok(s) {
@@ -104,7 +180,7 @@
   }
   const fmtIsbn = s => s && s.length === 13 ? `${s.slice(0, 3)}-${s.slice(3, 12)}-${s[12]}` : (s || "");
 
-  // ---------- Imagens ----------
+  // ---------- Imagens e leitura do código ----------
   async function loadBitmap(file) {
     try { return await createImageBitmap(file, { imageOrientation: "from-image" }); }
     catch {
@@ -150,7 +226,6 @@
       } catch { return null; }
     };
   }
-
   async function decodeFromPhoto(bmp) {
     const det = await makeDetector();
     if (det) {
@@ -174,7 +249,6 @@
     return null;
   }
 
-  // ---------- Câmera ao vivo ----------
   let scan = null;
   function stopScanner() {
     if (!scan) return;
@@ -275,8 +349,17 @@
     return {
       src: "Open Library", title: v.title, subtitle: v.subtitle, authors: (v.authors || []).map(a => a.name),
       publisher: v.publishers && v.publishers[0] && v.publishers[0].name, year: yearOf(v.publish_date), pages: v.number_of_pages,
-      genres: (v.subjects || []).slice(0, 5).map(s => s.name), cover: v.cover && https(v.cover.large || v.cover.medium),
+      genres: (v.subjects || []).slice(0, 8).map(s => s.name), cover: v.cover && https(v.cover.large || v.cover.medium),
     };
+  }
+  function suggestCats(genres) {
+    const out = new Set();
+    for (const g of genres || []) {
+      for (const [re, cat] of CAT_RULES) {
+        if (re.test(g)) { if (state.cats.includes(cat)) out.add(cat); break; }
+      }
+    }
+    return [...out].slice(0, 3);
   }
   async function lookup(isbn) {
     const results = await Promise.allSettled([fromBrasilApi(isbn), fromGoogle(isbn), fromOpenLibrary(isbn)]);
@@ -284,13 +367,14 @@
     const offline = results.every(r => r.status === "rejected");
     if (!found.length) return { found: false, offline };
     const pick = k => { for (const f of found) { const v = f[k]; if (Array.isArray(v) ? v.length : (v != null && v !== "")) return v; } return Array.isArray(found[0][k]) ? [] : null; };
+    const allGenres = [...new Set(found.flatMap(f => f.genres || []))];
     return {
       found: true,
       sources: found.map(f => f.src),
       data: {
         isbn, title: pick("title"), subtitle: pick("subtitle"), authors: pick("authors") || [], publisher: pick("publisher"),
         year: pick("year"), pages: pick("pages"), language: pick("language"), genres: (pick("genres") || []).slice(0, 6),
-        synopsis: pick("synopsis"), coverUrl: pick("cover"),
+        categories: suggestCats(allGenres), synopsis: pick("synopsis"), coverUrl: pick("cover"),
       },
     };
   }
@@ -322,74 +406,208 @@
     if (src) {
       const img = h("img", { src, alt: "", loading: "lazy", referrerPolicy: "no-referrer" });
       img.addEventListener("error", () => img.replaceWith(genCover(b, small)));
-      // Algumas fontes devolvem uma imagem 1x1 quando não há capa
       img.addEventListener("load", () => { if (img.naturalWidth < 10) img.replaceWith(genCover(b, small)); });
-      box.append(img);
-    } else box.append(genCover(b, small));
+      box.prepend(img);
+    } else box.prepend(genCover(b, small));
     return box;
   }
 
-  // ---------- Estante ----------
-  const coll = new Intl.Collator("pt-BR", { sensitivity: "base" });
-  function matches(b) {
-    if (state.filter !== "todos" && (b.status || "para-ler") !== state.filter) return false;
-    if (!state.q) return true;
-    const hay = [b.title, b.subtitle, (b.authors || []).join(" "), b.isbn, b.publisher, b.location, b.lentTo, (b.genres || []).join(" ")]
-      .join(" ").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
-    return state.q.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").split(/\s+/).every(w => hay.includes(w));
+  // ---------- Filtros ----------
+  const decadeOf = y => `Anos ${Math.floor(y / 10) * 10}`;
+  const saleActive = b => b.sale && b.sale.status !== "concluido";
+  const FACETS = [
+    { key: "cat", label: "Categoria", get: b => b.categories || [] },
+    { key: "author", label: "Autor", get: b => b.authors || [], search: true },
+    { key: "publisher", label: "Editora", get: b => (b.publisher ? [b.publisher] : []), search: true },
+    { key: "location", label: "Local", get: b => (b.location ? [b.location] : []) },
+    { key: "language", label: "Idioma", get: b => (b.language ? [b.language] : []) },
+    { key: "decade", label: "Década de publicação", get: b => (b.year ? [decadeOf(b.year)] : []), order: "desc" },
+    { key: "lentTo", label: "Emprestado para", view: "estante", get: b => (b.lentTo ? [b.lentTo] : []) },
+    { key: "inSale", label: "Desapego", view: "estante", get: b => [saleActive(b) ? "No desapego" : "Fora do desapego"] },
+    { key: "saleMode", label: "Modalidade", view: "desapego", get: b => (b.sale ? [lbl(SALE_MODES, b.sale.mode)] : []) },
+    { key: "condition", label: "Estado de conservação", view: "desapego", get: b => (b.sale && b.sale.condition ? [lbl(CONDITIONS, b.sale.condition)] : []) },
+  ];
+  const facetsFor = view => FACETS.filter(f => !f.view || f.view === view);
+  const sel = key => state.facets[key] || (state.facets[key] = new Set());
+  const activeFilterCount = () => facetsFor(state.view).reduce((n, f) => n + sel(f.key).size, 0) + (state.minRating ? 1 : 0);
+
+  function baseList() {
+    if (state.view === "desapego") return state.books.filter(b => b.sale);
+    return state.books.filter(b => !(b.sale && b.sale.status === "concluido"));
   }
+  function passStatus(b) {
+    if (state.view === "desapego") {
+      const s = b.sale.status || "disponivel";
+      return state.saleStatus === "ativos" ? s !== "concluido" : s === state.saleStatus;
+    }
+    return state.status === "todos" || (b.status || "para-ler") === state.status;
+  }
+  function passSearch(b) {
+    if (!state.q) return true;
+    const hay = fold([b.title, b.subtitle, (b.authors || []).join(" "), b.isbn, b.publisher, b.location, b.lentTo,
+      (b.genres || []).join(" "), (b.categories || []).join(" "), b.sale && b.sale.notes].join(" "));
+    return fold(state.q).split(/\s+/).every(w => hay.includes(w));
+  }
+  function passFacets(b, except) {
+    for (const f of facetsFor(state.view)) {
+      if (f.key === except) continue;
+      const s = sel(f.key);
+      if (s.size && !f.get(b).some(v => s.has(v))) return false;
+    }
+    if (state.minRating && except !== "rating" && (b.rating || 0) < state.minRating) return false;
+    return true;
+  }
+  const visible = () => baseList().filter(b => passStatus(b) && passSearch(b) && passFacets(b));
+
+  const coll = new Intl.Collator("pt-BR", { sensitivity: "base" });
   function sorted(list) {
     const l = list.slice();
     if (state.sort === "title") l.sort((a, b) => coll.compare(a.title || "", b.title || ""));
     else if (state.sort === "author") l.sort((a, b) => coll.compare((a.authors || [])[0] || "~", (b.authors || [])[0] || "~"));
     else if (state.sort === "year") l.sort((a, b) => (b.year || 0) - (a.year || 0));
     else if (state.sort === "location") l.sort((a, b) => coll.compare(a.location || "~", b.location || "~") || coll.compare(a.title || "", b.title || ""));
+    else if (state.sort === "price") l.sort((a, b) => ((a.sale && a.sale.price) ?? 1e9) - ((b.sale && b.sale.price) ?? 1e9));
     else l.sort((a, b) => (b.addedAt || "").localeCompare(a.addedAt || ""));
     return l;
   }
 
+  // ---------- Render ----------
   function render() {
     const shelf = $("shelf");
     shelf.replaceChildren();
     if (!state.loaded) return;
     const all = state.books;
-    const count = id => all.filter(b => (b.status || "para-ler") === id).length;
-    const n = all.length;
+    const inEstante = all.filter(b => !(b.sale && b.sale.status === "concluido"));
+    const count = id => inEstante.filter(b => (b.status || "para-ler") === id).length;
+    const n = inEstante.length;
     $("stats").textContent = n === 0 ? "Nenhum livro catalogado ainda"
       : `${n} ${n === 1 ? "livro" : "livros"} · ${count("lido")} lidos · ${count("lendo")} lendo · ${count("emprestado")} emprestados`;
-    $("toolbar").hidden = n === 0;
-    $("chips").hidden = n === 0;
+
+    const saleBooks = all.filter(b => b.sale);
+    const activeSale = saleBooks.filter(saleActive).length;
+    $("desapegoCount").textContent = activeSale ? String(activeSale) : "";
+    $("tabs").hidden = all.length === 0;
+    $("tabEstante").setAttribute("aria-pressed", String(state.view === "estante"));
+    $("tabDesapego").setAttribute("aria-pressed", String(state.view === "desapego"));
+
+    const base = baseList();
+    $("toolbar").hidden = base.length === 0;
+    $("chips").hidden = base.length === 0;
+    $("sort").querySelector('[value="price"]').hidden = state.view !== "desapego";
+    if (state.view !== "desapego" && state.sort === "price") { state.sort = "recent"; $("sort").value = "recent"; }
+    const fc = activeFilterCount();
+    $("filterCount").hidden = !fc;
+    $("filterCount").textContent = String(fc);
     renderBackupNag();
+    renderActiveFilters();
+    renderSaleSummary(saleBooks);
 
-    $("chips").replaceChildren(...[{ id: "todos", label: "Todos" }, ...STATUS].map(s =>
-      h("button", { class: "chip", "aria-pressed": String(state.filter === s.id), onclick: () => { state.filter = s.id; render(); } },
-        s.label, h("span", { class: "n" }, s.id === "todos" ? n : count(s.id)))));
+    // Chips de situação
+    let chipDefs;
+    if (state.view === "desapego") {
+      const sc = id => saleBooks.filter(b => (b.sale.status || "disponivel") === id).length;
+      chipDefs = [{ id: "ativos", label: "Ativos", n: activeSale }, ...SALE_STATUS.map(s => ({ ...s, n: sc(s.id) }))];
+      $("chips").replaceChildren(...chipDefs.map(s => h("button", { class: "chip", "aria-pressed": String(state.saleStatus === s.id),
+        onclick: () => { state.saleStatus = s.id; render(); } }, s.label, h("span", { class: "n" }, s.n))));
+    } else {
+      chipDefs = [{ id: "todos", label: "Todos", n }, ...STATUS.map(s => ({ ...s, n: count(s.id) }))];
+      $("chips").replaceChildren(...chipDefs.map(s => h("button", { class: "chip", "aria-pressed": String(state.status === s.id),
+        onclick: () => { state.status = s.id; render(); } }, s.label, h("span", { class: "n" }, s.n))));
+    }
 
-    if (n === 0) {
+    if (all.length === 0) {
       shelf.append(h("section", { class: "empty" },
         h("h2", {}, "Sua estante está vazia"),
         h("ol", {},
           h("li", {}, "Toque em Adicionar livro e aponte a câmera para o código de barras na contracapa."),
           h("li", {}, "O app lê o ISBN e busca título, autor, editora, ano e capa na internet."),
-          h("li", {}, "Confira os dados, marque se já leu e onde o livro fica, e salve.")),
+          h("li", {}, "Confira os dados, escolha a categoria, marque se já leu e onde o livro fica, e salve.")),
         h("div", { class: "row" },
           h("button", { class: "btn primary", onclick: openAdd }, "Catalogar o primeiro livro"),
           h("button", { class: "btn", onclick: () => $("importIn").click() }, "Restaurar um backup"))));
       return;
     }
-    const list = sorted(all.filter(matches));
-    if (!list.length) { shelf.append(h("p", { class: "notice" }, "Nenhum livro corresponde a essa busca.")); return; }
-    shelf.append(h("div", { class: "grid" }, list.map(b => {
+    if (state.view === "desapego" && saleBooks.length === 0) {
+      shelf.append(h("section", { class: "empty" },
+        h("h2", {}, "Nenhum livro no desapego"),
+        h("ol", {},
+          h("li", {}, "Abra um livro da estante e ligue a opção Colocar no desapego."),
+          h("li", {}, "Escolha se é venda, troca ou doação, o preço e o estado do livro."),
+          h("li", {}, "Aqui você acompanha o que está disponível, reservado e concluído, e copia a lista para divulgar."))));
+      return;
+    }
+    const list = sorted(visible());
+    if (!list.length) {
+      shelf.append(h("div", { class: "notice" }, "Nenhum livro corresponde a esses filtros. ",
+        h("button", { class: "linkbtn", onclick: clearFilters }, "Limpar filtros")));
+      return;
+    }
+    shelf.append(h("div", { class: "grid" }, list.map(card)));
+  }
+
+  function card(b) {
+    const cov = coverEl(b);
+    if (b.rating) cov.append(h("span", { class: "badge", "aria-label": `Nota ${b.rating} de 5` }, "★ " + b.rating));
+    let pill, extra = null, done = false;
+    if (state.view === "desapego") {
+      const s = b.sale.status || "disponivel";
+      done = s === "concluido";
+      pill = h("span", { class: "pill s-" + s }, lbl(SALE_STATUS, s));
+      const priceTxt = b.sale.mode === "doacao" ? "Doação"
+        : b.sale.mode === "troca" ? "Troca"
+        : [money(done && b.sale.finalPrice != null ? b.sale.finalPrice : b.sale.price), b.sale.mode === "venda-ou-troca" ? "ou troca" : ""].filter(Boolean).join(" ") || lbl(SALE_MODES, b.sale.mode);
+      extra = h("div", { class: "price" }, priceTxt);
+    } else {
       const st = b.status || "para-ler";
-      const cov = coverEl(b);
-      if (b.rating) cov.append(h("span", { class: "badge", "aria-label": `Nota ${b.rating} de 5` }, "★ " + b.rating));
-      return h("button", { class: "book", onclick: () => openForm(b, null), "aria-label": `${b.title || "Sem título"}, ${statusLabel(st)}` },
-        cov,
-        h("div", { class: "meta" },
-          h("div", { class: "t" }, b.title || "Sem título"),
-          h("div", { class: "a" }, (b.authors || []).join(", ") || "Autor desconhecido"),
-          h("span", { class: "pill s-" + st }, statusLabel(st))));
-    })));
+      pill = h("span", { class: "pill s-" + st }, statusLabel(st));
+      if (saleActive(b)) cov.append(h("span", { class: "tag-sale" }, "Desapego"));
+    }
+    return h("button", { class: "book" + (done ? " done" : ""), onclick: () => openForm(b, null), "aria-label": b.title || "Sem título" },
+      cov,
+      h("div", { class: "meta" },
+        h("div", { class: "t" }, b.title || "Sem título"),
+        h("div", { class: "a" }, (b.authors || []).join(", ") || "Autor desconhecido"),
+        extra, pill));
+  }
+
+  function renderActiveFilters() {
+    const box = $("activeFilters");
+    const chips = [];
+    for (const f of facetsFor(state.view)) {
+      for (const v of sel(f.key)) {
+        chips.push(h("span", { class: "fchip" }, h("span", {}, h("b", {}, f.label + ": "), v),
+          h("button", { "aria-label": `Tirar filtro ${f.label}: ${v}`, onclick: () => { sel(f.key).delete(v); render(); } }, xIcon())));
+      }
+    }
+    if (state.minRating) chips.push(h("span", { class: "fchip" }, h("span", {}, h("b", {}, "Nota: "), `${state.minRating}★ ou mais`),
+      h("button", { "aria-label": "Tirar filtro de nota", onclick: () => { state.minRating = 0; render(); } }, xIcon())));
+    box.hidden = !chips.length;
+    if (chips.length) {
+      const shown = visible().length;
+      box.replaceChildren(h("span", { style: "color:var(--muted);font-size:13px" }, `${shown} ${shown === 1 ? "livro" : "livros"}:`), ...chips,
+        h("button", { class: "linkbtn", onclick: clearFilters }, "Limpar filtros"));
+    }
+  }
+  function clearFilters() { state.facets = {}; state.minRating = 0; state.q = ""; $("q").value = ""; render(); }
+
+  function renderSaleSummary(saleBooks) {
+    const box = $("saleSummary");
+    box.hidden = state.view !== "desapego" || !saleBooks.length;
+    if (box.hidden) return;
+    const avail = saleBooks.filter(b => b.sale.status === "disponivel");
+    const reserved = saleBooks.filter(b => b.sale.status === "reservado");
+    const done = saleBooks.filter(b => b.sale.status === "concluido");
+    const sum = list => list.reduce((s, b) => s + (b.sale.mode === "doacao" || b.sale.mode === "troca" ? 0 : (b.sale.price || 0)), 0);
+    const received = done.reduce((s, b) => s + (b.sale.finalPrice != null ? b.sale.finalPrice : (b.sale.mode === "venda" || b.sale.mode === "venda-ou-troca" ? (b.sale.price || 0) : 0)), 0);
+    const fig = (k, v) => h("div", { class: "fig" }, h("span", { class: "k" }, k), h("span", { class: "v" }, v));
+    box.replaceChildren(
+      h("div", { class: "figs" },
+        fig("Disponíveis", String(avail.length)),
+        fig("Reservados", String(reserved.length)),
+        fig("Valor anunciado", money(sum([...avail, ...reserved]))),
+        fig("Concluídos", String(done.length)),
+        fig("Recebido", money(received))),
+      h("button", { class: "btn primary", onclick: openShareList, disabled: !avail.length && !reserved.length }, "Divulgar lista"));
   }
 
   function renderBackupNag() {
@@ -403,7 +621,7 @@
     if (show) {
       nag.replaceChildren(
         h("span", {}, last ? `Seu último backup foi há ${days} dias.` : `Você tem ${n} livros e ainda não fez backup.`, " Se você limpar o navegador ou trocar de aparelho, a estante se perde."),
-        h("button", { class: "btn", onclick: openBackup }, "Fazer backup"));
+        h("button", { class: "btn", onclick: openMore }, "Fazer backup"));
     }
   }
 
@@ -413,14 +631,103 @@
     stopScanner();
     body.replaceChildren(...kids);
     if (!sheet.open) { try { sheet.showModal(); } catch { sheet.setAttribute("open", ""); } }
-    body.scrollTop = 0;
+    sheet.scrollTop = 0;
   }
   function closeSheet() { stopScanner(); if (sheet.open) sheet.close(); }
   sheet.addEventListener("close", stopScanner);
   sheet.addEventListener("click", e => { if (e.target === sheet) closeSheet(); });
-  const closeX = () => h("button", { class: "x", "aria-label": "Fechar", onclick: closeSheet }, svg('<path d="M6 6l12 12M18 6 6 18"/>'));
+  const closeX = () => h("button", { class: "x", "aria-label": "Fechar", onclick: closeSheet }, xIcon());
   const head = title => h("div", { class: "sheet-head" }, h("h2", {}, title), closeX());
 
+  // ---------- Painel de filtros ----------
+  function openFilters() {
+    const list = baseList().filter(b => passStatus(b) && passSearch(b));
+    const seeBtn = h("button", { class: "btn primary", onclick: closeSheet });
+    const refresh = () => {
+      const n = visible().length;
+      seeBtn.textContent = `Ver ${n} ${n === 1 ? "livro" : "livros"}`;
+      render();
+    };
+    const sections = facetsFor(state.view).map(f => {
+      const counts = new Map();
+      for (const b of list) for (const v of new Set(f.get(b))) counts.set(v, (counts.get(v) || 0) + 1);
+      for (const v of sel(f.key)) if (!counts.has(v)) counts.set(v, 0);
+      if (!counts.size) return null;
+      const entries = [...counts].sort((a, b) => f.order === "desc" ? coll.compare(b[0], a[0]) : (b[1] - a[1]) || coll.compare(a[0], b[0]));
+      const selTxt = h("span", { class: "sel" });
+      const upd = () => { const k = sel(f.key).size; selTxt.textContent = k ? `${k} selecionado${k > 1 ? "s" : ""}` : ""; };
+      upd();
+      const opts = h("div", { class: "opts" });
+      const draw = q => opts.replaceChildren(...entries.filter(([v]) => !q || fold(v).includes(fold(q))).map(([v, c]) => {
+        const cb = h("input", { type: "checkbox", checked: sel(f.key).has(v), onchange: () => { cb.checked ? sel(f.key).add(v) : sel(f.key).delete(v); upd(); refresh(); } });
+        return h("label", { class: "opt" }, cb, h("span", { class: "v" }, v), h("span", { class: "c" }, c));
+      }));
+      draw("");
+      const finder = f.search && entries.length > 8 ? h("input", { class: "f", type: "search", placeholder: `Procurar ${f.label.toLowerCase()}…`, "aria-label": `Procurar ${f.label}`, oninput: e => draw(e.target.value) }) : null;
+      return h("details", { class: "facet", open: sel(f.key).size > 0 },
+        h("summary", {}, f.label, selTxt),
+        h("div", { style: "padding:0 6px" }, finder), opts);
+    }).filter(Boolean);
+
+    const ratingSeg = h("div", { class: "seg" });
+    const drawRating = () => ratingSeg.replaceChildren(...[0, 3, 4, 5].map(r => h("button", { class: "chip", "aria-pressed": String(state.minRating === r),
+      onclick: () => { state.minRating = r; drawRating(); refresh(); } }, r ? `${r}★ ou mais` : "Qualquer")));
+    drawRating();
+    sections.push(h("details", { class: "facet", open: !!state.minRating }, h("summary", {}, "Nota"), ratingSeg));
+
+    refresh();
+    showSheet(head("Filtros"),
+      h("p", { class: "notice" }, "Marque quantas opções quiser. Dentro de um mesmo grupo vale qualquer uma delas; entre grupos, o livro precisa atender a todos."),
+      ...sections,
+      h("button", { class: "linkbtn", style: "justify-self:start", onclick: openCategories }, "Editar minhas categorias"),
+      h("div", { class: "sticky-foot" },
+        h("button", { class: "btn ghost", onclick: () => { state.facets = {}; state.minRating = 0; openFilters(); } }, "Limpar filtros"),
+        seeBtn));
+  }
+
+  // ---------- Categorias ----------
+  function openCategories() {
+    const usage = c => state.books.filter(b => (b.categories || []).includes(c)).length;
+    const rows = h("div", { class: "menu" });
+    const draw = () => rows.replaceChildren(...state.cats.map((c, i) => {
+      const inp = h("input", { class: "f", value: c, "aria-label": "Nome da categoria" });
+      inp.addEventListener("change", () => renameCat(c, inp.value.trim()));
+      return h("div", { class: "cat-row" }, inp, h("span", { class: "c" }, usage(c)),
+        h("button", { class: "x", "aria-label": `Apagar ${c}`, onclick: () => removeCat(c) }, xIcon()));
+    }));
+    const newIn = h("input", { class: "f", placeholder: "Nova categoria", "aria-label": "Nova categoria" });
+    const add = async () => {
+      const v = newIn.value.trim();
+      if (!v) return;
+      if (!state.cats.some(c => fold(c) === fold(v))) { state.cats.push(v); state.cats.sort(coll.compare); await saveCats(); }
+      newIn.value = ""; draw();
+    };
+    newIn.addEventListener("keydown", e => { if (e.key === "Enter") add(); });
+    async function renameCat(oldName, newName) {
+      if (!newName || newName === oldName) return draw();
+      if (state.cats.some(c => c !== oldName && fold(c) === fold(newName))) { toast("Já existe uma categoria com esse nome."); return draw(); }
+      state.cats = state.cats.map(c => c === oldName ? newName : c);
+      const changed = state.books.filter(b => (b.categories || []).includes(oldName)).map(b => ({ ...b, categories: b.categories.map(c => c === oldName ? newName : c) }));
+      if (sel("cat").delete(oldName)) sel("cat").add(newName);
+      await saveCats(); if (changed.length) await store.putMany(changed);
+      await reload(); draw(); toast("Categoria renomeada");
+    }
+    async function removeCat(name) {
+      state.cats = state.cats.filter(c => c !== name);
+      const changed = state.books.filter(b => (b.categories || []).includes(name)).map(b => ({ ...b, categories: b.categories.filter(c => c !== name) }));
+      sel("cat").delete(name);
+      await saveCats(); if (changed.length) await store.putMany(changed);
+      await reload(); draw(); toast(changed.length ? `Categoria apagada e tirada de ${changed.length} livro(s)` : "Categoria apagada");
+    }
+    draw();
+    showSheet(head("Minhas categorias"),
+      h("p", { class: "notice" }, "Renomeie tocando no nome. O número mostra quantos livros estão em cada uma. Apagar uma categoria não apaga os livros."),
+      h("div", { class: "row" }, h("div", { class: "newcat" }, newIn, h("button", { class: "btn", onclick: add }, "Adicionar"))),
+      rows,
+      h("div", { class: "row" }, h("button", { class: "btn", onclick: openFilters }, "Voltar aos filtros")));
+  }
+
+  // ---------- Adicionar ----------
   function openAdd() {
     const isbnIn = h("input", { class: "f isbn-in", id: "isbnManual", inputMode: "numeric", placeholder: "978…", autocomplete: "off", "aria-label": "ISBN" });
     const err = h("div", { class: "notice err", hidden: true });
@@ -430,16 +737,14 @@
       startLookup(i);
     };
     isbnIn.addEventListener("keydown", e => { if (e.key === "Enter") submitManual(); });
-
     const box = h("div", { class: "scanbox" }, h("div", { class: "guide" }), h("div", { class: "laser" }));
     const hint = h("div", { class: "scan-hint" }, "Aponte para o código de barras da contracapa e mantenha o celular firme.");
     const photoRow = h("div", { class: "row" },
       h("button", { class: "btn", onclick: () => $("photoIn").click() }, svg('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>'), "Tirar foto"),
       h("button", { class: "btn", onclick: () => $("galIn").click() }, "Escolher da galeria"));
-
+    const manualBtn = h("button", { class: "linkbtn", onclick: () => openForm({}, null) }, "Livro sem ISBN? Cadastre à mão");
     showSheet(head("Adicionar livro"), box, hint, photoRow, h("div", { class: "or" }, "ou digite o ISBN"),
-      h("div", { class: "row" }, isbnIn, h("button", { class: "btn primary", onclick: submitManual }, "Buscar")), err);
-
+      h("div", { class: "row" }, isbnIn, h("button", { class: "btn primary", onclick: submitManual }, "Buscar")), err, manualBtn);
     startScanner(box, startLookup).catch(e => {
       box.remove();
       const denied = e && (e.name === "NotAllowedError" || e.name === "SecurityError");
@@ -453,7 +758,6 @@
     const n = body.querySelector(".notice.err");
     n.textContent = msg; n.hidden = false;
   }
-
   async function onPhoto(file) {
     if (!file) return;
     showSheet(head("Lendo o código…"), h("div", { class: "progress" }, h("span", { class: "spin" }), "Procurando o código de barras na foto"));
@@ -464,7 +768,6 @@
     if (isbn) startLookup(isbn);
     else showAddError("Não encontrei o código de barras nessa foto. Chegue mais perto, evite reflexo, ou digite o ISBN que aparece abaixo das barras.");
   }
-
   let lookupSeq = 0;
   async function startLookup(isbn) {
     const dup = state.books.find(b => b.isbn === isbn);
@@ -484,13 +787,14 @@
   // ---------- Formulário ----------
   function openForm(b, src) {
     const isNew = !b.id;
-    const st = { rating: b.rating || 0, coverBlob: null, removeCover: false };
+    const st = { rating: b.rating || 0, coverBlob: null, cats: new Set(b.categories || []) };
     const fld = (id, label, val, opts = {}) => {
       const el = opts.area ? h("textarea", { class: "f", id: "f-" + id }) : h("input", { class: "f", id: "f-" + id, type: "text", inputMode: opts.mode, placeholder: opts.ph || "" });
       el.value = val == null ? "" : val;
       return h("label", { class: "l" + (opts.full ? " full" : ""), for: "f-" + id }, label, el);
     };
-    const statusSel = h("select", { class: "f", id: "f-status" }, STATUS.map(s => h("option", { value: s.id, selected: (b.status || "para-ler") === s.id }, s.label)));
+    const select = (id, list, value) => h("select", { class: "f", id: "f-" + id }, list.map(s => h("option", { value: s.id, selected: value === s.id }, s.label)));
+    const statusSel = select("status", STATUS, b.status || "para-ler");
     const stars = h("div", { class: "stars", role: "radiogroup", "aria-label": "Nota" });
     const drawStars = () => stars.replaceChildren(...[1, 2, 3, 4, 5].map(n => h("button", {
       type: "button", class: n <= st.rating ? "on" : "", role: "radio", "aria-checked": String(n === st.rating), "aria-label": `${n} estrela${n > 1 ? "s" : ""}`,
@@ -498,6 +802,28 @@
     }, "★")));
     drawStars();
 
+    // Categorias
+    const catBox = h("div", { class: "catpick" });
+    const drawCats = () => {
+      const names = [...new Set([...state.cats, ...st.cats])];
+      catBox.replaceChildren(...names.map(c => h("button", { type: "button", class: "chip", "aria-pressed": String(st.cats.has(c)),
+        onclick: () => { st.cats.has(c) ? st.cats.delete(c) : st.cats.add(c); drawCats(); } }, c)),
+        h("button", { type: "button", class: "chip add", onclick: () => { addRow.hidden = false; newCat.focus(); } }, "+ Nova"));
+    };
+    const newCat = h("input", { class: "f", placeholder: "Nome da categoria", "aria-label": "Nova categoria" });
+    const addCat = async () => {
+      const v = newCat.value.trim();
+      if (!v) return;
+      const existing = state.cats.find(c => fold(c) === fold(v));
+      if (existing) st.cats.add(existing);
+      else { state.cats.push(v); state.cats.sort(coll.compare); st.cats.add(v); await saveCats(); }
+      newCat.value = ""; addRow.hidden = true; drawCats();
+    };
+    newCat.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); addCat(); } });
+    const addRow = h("div", { class: "newcat", hidden: true }, newCat, h("button", { type: "button", class: "btn", onclick: addCat }, "Criar"));
+    drawCats();
+
+    // Capa
     const coverBox = h("div", {}, coverEl(b, true));
     const coverBtn = h("button", { class: "btn", type: "button", style: "width:110px;font-size:13px;padding:8px",
       onclick: () => { coverTarget = setCover; $("coverIn").click(); } }, "Foto da capa");
@@ -506,7 +832,39 @@
       coverBox.replaceChildren(h("div", { class: "cover" }, h("img", { src: URL.createObjectURL(blob), alt: "" })));
     }
 
-    const srcBox = src ? h("div", { class: "src" }, src.error || `Dados encontrados em ${src.sources.join(", ")}. Confira antes de salvar.`) : null;
+    // Desapego
+    const sale = b.sale || {};
+    const saleOn = h("input", { type: "checkbox", id: "f-saleOn", checked: !!b.sale });
+    const saleMode = select("saleMode", SALE_MODES, sale.mode || "venda");
+    const saleStatus = select("saleStatus", SALE_STATUS, sale.status || "disponivel");
+    const saleCond = select("saleCond", CONDITIONS, sale.condition || "bom");
+    const priceLbl = fld("salePrice", "Preço (R$)", sale.price != null ? String(sale.price).replace(".", ",") : "", { mode: "decimal", ph: "Ex.: 25,00" });
+    const doneBox = h("div", { class: "fgrid full" },
+      fld("saleTo", "Vendido / trocado com", sale.to, { ph: "Nome da pessoa" }),
+      fld("saleFinal", "Valor recebido (R$)", sale.finalPrice != null ? String(sale.finalPrice).replace(".", ",") : "", { mode: "decimal" }),
+      fld("saleGot", "Recebi em troca", sale.got, { full: true, ph: "Ex.: livro X de fulano" }));
+    const saleFields = h("div", { class: "fgrid" },
+      h("label", { class: "l", for: "f-saleMode" }, "Modalidade", saleMode),
+      priceLbl,
+      h("label", { class: "l", for: "f-saleCond" }, "Estado de conservação", saleCond),
+      h("label", { class: "l", for: "f-saleStatus" }, "Situação do anúncio", saleStatus),
+      fld("saleNotes", "Observações do anúncio", sale.notes, { area: true, full: true, ph: "Ex.: tem uma dedicatória na primeira página" }),
+      doneBox);
+    doneBox.style.gridColumn = "1 / -1";
+    const syncSale = () => {
+      saleFields.hidden = !saleOn.checked;
+      priceLbl.hidden = saleMode.value === "troca" || saleMode.value === "doacao";
+      doneBox.hidden = saleStatus.value !== "concluido";
+    };
+    saleOn.addEventListener("change", syncSale);
+    saleMode.addEventListener("change", syncSale);
+    saleStatus.addEventListener("change", syncSale);
+    syncSale();
+    const saleBox = h("div", { class: "sale-box" },
+      h("label", { class: "toggle", for: "f-saleOn" }, saleOn, "Colocar no desapego (venda, troca ou doação)"),
+      saleFields);
+
+    const srcBox = src ? h("div", { class: "src" }, src.error || `Dados encontrados em ${src.sources.join(", ")}.${st.cats.size ? " Categoria sugerida a partir dos gêneros." : ""} Confira antes de salvar.`) : null;
     const errBox = h("div", { class: "notice err", hidden: true });
     const saveBtn = h("button", { class: "btn primary", type: "button", onclick: save }, isNew ? "Salvar na estante" : "Salvar alterações");
 
@@ -520,6 +878,7 @@
       const d = res.data;
       set("title", d.title); set("subtitle", d.subtitle); set("authors", d.authors); set("publisher", d.publisher); set("year", d.year);
       set("pages", d.pages); set("language", d.language); set("genres", d.genres); set("synopsis", d.synopsis);
+      if (!st.cats.size && d.categories.length) { d.categories.forEach(c => st.cats.add(c)); drawCats(); filled++; }
       if (!b.coverUrl && !b.coverBlob && !st.coverBlob && d.coverUrl) { b = { ...b, coverUrl: d.coverUrl }; coverBox.replaceChildren(coverEl(b, true)); filled++; }
       toast(filled ? `${filled} campo(s) preenchido(s). Salve para manter.` : "Nada novo para preencher.");
     } }, "Completar pela internet") : null;
@@ -530,18 +889,35 @@
       const num = id => { const n = parseInt(val(id), 10); return Number.isFinite(n) ? n : null; };
       const rawIsbn = val("isbn");
       const isbn = rawIsbn ? normIsbn(rawIsbn) : null;
-      const fail = m => { errBox.textContent = m; errBox.hidden = false; };
+      const fail = m => { errBox.textContent = m; errBox.hidden = false; errBox.scrollIntoView({ block: "nearest" }); };
       if (rawIsbn && !isbn) return fail("O ISBN não confere. Corrija ou deixe em branco.");
       if (!val("title")) return fail("Dê pelo menos um título ao livro.");
       if (isbn && state.books.some(x => x.isbn === isbn && x.id !== b.id)) return fail("Já existe outro livro com esse ISBN na estante.");
+      let saleRec = null;
+      if (saleOn.checked) {
+        const mode = saleMode.value, status = saleStatus.value;
+        const price = mode === "troca" || mode === "doacao" ? null : parseMoney(val("salePrice"));
+        if (val("salePrice") && price == null && !priceLbl.hidden) return fail("O preço não ficou claro. Use só números, como 25 ou 25,90.");
+        const now = new Date().toISOString();
+        saleRec = {
+          mode, status, price, condition: saleCond.value, notes: val("saleNotes") || null,
+          listedAt: sale.listedAt || now,
+          closedAt: status === "concluido" ? (sale.status === "concluido" && sale.closedAt ? sale.closedAt : now) : null,
+          to: status === "concluido" ? val("saleTo") || null : null,
+          finalPrice: status === "concluido" ? parseMoney(val("saleFinal")) : null,
+          got: status === "concluido" ? val("saleGot") || null : null,
+        };
+      }
       errBox.hidden = true;
       const now = new Date().toISOString();
       const rec = {
         id: b.id || isbn || "b" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
         isbn: isbn || null, title: val("title"), subtitle: val("subtitle") || null, authors: list("authors"),
         publisher: val("publisher") || null, year: num("year"), pages: num("pages"), language: val("language") || null,
-        genres: list("genres"), synopsis: val("synopsis") || null, status: $("f-status").value, rating: st.rating || null,
+        categories: [...st.cats], genres: list("genres"), synopsis: val("synopsis") || null,
+        status: $("f-status").value, rating: st.rating || null,
         location: val("location") || null, lentTo: val("lentTo") || null, notes: val("notes") || null,
+        sale: saleRec,
         coverUrl: b.coverUrl || null, coverBlob: st.coverBlob || b.coverBlob || null,
         addedAt: b.addedAt || now, updatedAt: now,
       };
@@ -550,7 +926,10 @@
         try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch {}
         closeSheet();
         await reload();
-        toast(isNew ? "Livro adicionado à estante" : "Alterações salvas");
+        const wasDone = b.sale && b.sale.status === "concluido";
+        toast(saleRec && saleRec.status === "concluido" && !wasDone ? "Desapego concluído. O livro saiu da estante e fica no histórico."
+          : saleRec && !b.sale ? "Livro colocado no desapego"
+          : isNew ? "Livro adicionado à estante" : "Alterações salvas");
       } catch {
         fail("Não foi possível salvar. Verifique se o navegador não está em modo anônimo e se há espaço no aparelho.");
       }
@@ -559,14 +938,14 @@
     let confirmRow = null;
     const delBtn = !isNew ? h("button", { class: "btn ghost danger", type: "button", onclick: () => {
       if (confirmRow) return;
-      confirmRow = h("div", { class: "confirm" }, "Remover este livro da estante?",
+      confirmRow = h("div", { class: "confirm" }, "Apagar este livro de vez?",
         h("button", { class: "btn danger", type: "button", onclick: async () => {
-          try { await store.del(b.id); closeSheet(); await reload(); toast("Livro removido"); }
-          catch { toast("Não foi possível remover agora."); }
-        } }, "Remover"),
+          try { await store.del(b.id); closeSheet(); await reload(); toast("Livro apagado"); }
+          catch { toast("Não foi possível apagar agora."); }
+        } }, "Apagar"),
         h("button", { class: "btn ghost", type: "button", onclick: () => { confirmRow.remove(); confirmRow = null; } }, "Manter"));
       delBtn.after(confirmRow);
-    } }, "Remover") : null;
+    } }, "Apagar") : null;
 
     showSheet(
       head(isNew ? "Confira e salve" : (b.title || "Editar livro")),
@@ -579,27 +958,74 @@
           h("div", { class: "fgrid" },
             h("label", { class: "l", for: "f-status" }, "Situação", statusSel),
             h("div", { class: "l" }, "Nota", stars)))),
+      h("div", { class: "l" }, "Categorias", catBox, addRow),
       h("div", { class: "fgrid" },
         fld("location", "Onde está (estante, prateleira)", b.location, { ph: "Ex.: Sala, prateleira 2" }),
-        fld("lentTo", "Emprestado para", b.lentTo, { ph: "Nome de quem pegou" }),
+        fld("lentTo", "Emprestado para", b.lentTo, { ph: "Nome de quem pegou" })),
+      saleBox,
+      h("div", { class: "fgrid" },
         fld("subtitle", "Subtítulo", b.subtitle, { full: true }),
         fld("publisher", "Editora", b.publisher),
         fld("isbn", "ISBN", b.isbn, { mode: "numeric" }),
         fld("year", "Ano", b.year, { mode: "numeric" }),
         fld("pages", "Páginas", b.pages, { mode: "numeric" }),
         fld("language", "Idioma", b.language),
-        fld("genres", "Gêneros / temas", (b.genres || []).join(", ")),
+        fld("genres", "Temas / palavras-chave", (b.genres || []).join(", ")),
         fld("synopsis", "Sinopse", b.synopsis, { area: true, full: true }),
         fld("notes", "Minhas anotações", b.notes, { area: true, full: true })),
       errBox,
       h("div", { class: "foot" }, delBtn, refetchBtn, h("div", { class: "row" }, saveBtn)));
   }
 
-  // ---------- Backup ----------
+  // ---------- Divulgar lista do desapego ----------
+  function shareText(list) {
+    const lines = ["Desapego de livros", ""];
+    for (const b of list) {
+      const s = b.sale;
+      const what = s.mode === "doacao" ? "Doação" : s.mode === "troca" ? "Troca"
+        : [money(s.price) || "Preço a combinar", s.mode === "venda-ou-troca" ? "ou troca" : ""].filter(Boolean).join(" ");
+      lines.push(`• ${b.title}${(b.authors || []).length ? " — " + b.authors.join(", ") : ""}`);
+      lines.push(`  Estado: ${lbl(CONDITIONS, s.condition).toLowerCase() || "não informado"} · ${what}${s.status === "reservado" ? " · reservado" : ""}`);
+      if (s.notes) lines.push(`  ${s.notes}`);
+    }
+    lines.push("", "Interessou? Me chame.");
+    return lines.join("\n");
+  }
+  function openShareList() {
+    const prev = state.view;
+    state.view = "desapego";
+    const candidates = sorted(state.books.filter(b => b.sale && b.sale.status !== "concluido" && passSearch(b) && passFacets(b)));
+    state.view = prev;
+    let includeReserved = false;
+    const ta = h("textarea", { class: "f share-text", id: "shareText", readOnly: true, "aria-label": "Texto da lista" });
+    const info = h("span", { style: "color:var(--muted);font-size:13px" });
+    const draw = () => {
+      const list = candidates.filter(b => includeReserved || b.sale.status === "disponivel");
+      ta.value = shareText(list);
+      info.textContent = `${list.length} ${list.length === 1 ? "livro" : "livros"} na lista${activeFilterCount() || state.q ? " (respeitando os filtros atuais)" : ""}`;
+    };
+    const resCb = h("input", { type: "checkbox", onchange: e => { includeReserved = e.target.checked; draw(); } });
+    draw();
+    const copy = async () => {
+      try { await navigator.clipboard.writeText(ta.value); toast("Lista copiada. É só colar no WhatsApp ou onde quiser."); }
+      catch { ta.select(); toast("Selecionei o texto. Use Copiar do seu aparelho."); }
+    };
+    const share = navigator.share ? async () => {
+      try { await navigator.share({ text: ta.value }); } catch (e) { if (!e || e.name !== "AbortError") copy(); }
+    } : null;
+    showSheet(head("Divulgar desapego"),
+      info,
+      h("label", { class: "opt" }, resCb, h("span", { class: "v" }, "Incluir livros reservados")),
+      ta,
+      h("div", { class: "row" },
+        share ? h("button", { class: "btn primary", onclick: share }, "Compartilhar") : null,
+        h("button", { class: share ? "btn" : "btn primary", onclick: copy }, "Copiar texto")));
+  }
+
+  // ---------- Mais: backup e categorias ----------
   const blobToDataUrl = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(blob); });
   const dataUrlToBlob = async u => (await fetch(u)).blob();
   const stamp = () => new Date().toISOString().slice(0, 10);
-
   function saveFile(blob, filename) {
     const url = URL.createObjectURL(blob);
     const a = h("a", { href: url, download: filename });
@@ -612,29 +1038,45 @@
       const { coverBlob, ...rest } = b;
       books.push(coverBlob instanceof Blob ? { ...rest, coverData: await blobToDataUrl(coverBlob) } : rest);
     }
-    return new Blob([JSON.stringify({ app: "minha-estante", version: 1, exportedAt: new Date().toISOString(), books }, null, 1)], { type: "application/json" });
+    return new Blob([JSON.stringify({ app: "minha-estante", version: 2, exportedAt: new Date().toISOString(), categories: state.cats, books }, null, 1)], { type: "application/json" });
   }
   function csvBlob() {
-    const cols = [["isbn","ISBN"],["title","Título"],["subtitle","Subtítulo"],["authors","Autores"],["publisher","Editora"],["year","Ano"],["pages","Páginas"],["language","Idioma"],["genres","Gêneros"],["status","Situação"],["rating","Nota"],["location","Local"],["lentTo","Emprestado para"],["notes","Anotações"],["addedAt","Adicionado em"]];
+    const cols = [
+      ["isbn", "ISBN"], ["title", "Título"], ["subtitle", "Subtítulo"], ["authors", "Autores"], ["publisher", "Editora"], ["year", "Ano"],
+      ["pages", "Páginas"], ["language", "Idioma"], ["categories", "Categorias"], ["genres", "Temas"], ["status", "Situação"], ["rating", "Nota"],
+      ["location", "Local"], ["lentTo", "Emprestado para"], ["notes", "Anotações"],
+      ["saleMode", "Desapego"], ["saleStatus", "Situação do desapego"], ["salePrice", "Preço"], ["saleCond", "Estado"], ["saleTo", "Vendido/trocado com"], ["saleFinal", "Valor recebido"],
+      ["addedAt", "Adicionado em"],
+    ];
     const esc = v => { const s = v == null ? "" : String(v); return /[",;\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-    const rows = sorted(state.books).map(b => cols.map(([k]) => {
-      let v = b[k];
-      if (Array.isArray(v)) v = v.join(", ");
-      if (k === "status") v = statusLabel(v);
-      return esc(v);
-    }).join(";"));
+    const get = (b, k) => {
+      const s = b.sale || {};
+      switch (k) {
+        case "status": return statusLabel(b.status);
+        case "saleMode": return b.sale ? lbl(SALE_MODES, s.mode) : "";
+        case "saleStatus": return b.sale ? lbl(SALE_STATUS, s.status) : "";
+        case "salePrice": return s.price != null ? String(s.price).replace(".", ",") : "";
+        case "saleCond": return b.sale ? lbl(CONDITIONS, s.condition) : "";
+        case "saleTo": return s.to;
+        case "saleFinal": return s.finalPrice != null ? String(s.finalPrice).replace(".", ",") : "";
+        default: { const v = b[k]; return Array.isArray(v) ? v.join(", ") : v; }
+      }
+    };
+    const rows = sorted(state.books).map(b => cols.map(([k]) => esc(get(b, k))).join(";"));
     return new Blob(["﻿" + [cols.map(c => c[1]).join(";"), ...rows].join("\n")], { type: "text/csv" });
   }
 
-  function openBackup() {
+  function openMore() {
     const n = state.books.length;
     const last = +ls.get("lastBackup") || 0;
     const canShare = (() => { try { return !!(navigator.canShare && navigator.canShare({ files: [new File(["x"], "x.json", { type: "application/json" })] })); } catch { return false; } })();
     const item = (title, desc, onclick, disabled) => h("button", { class: "btn block", type: "button", onclick, disabled },
       h("span", { style: "text-align:left" }, title, h("small", {}, desc)));
     const markDone = () => { ls.set("lastBackup", String(Date.now())); renderBackupNag(); };
-
-    showSheet(head("Backup e exportação"),
+    showSheet(head("Mais opções"),
+      h("div", { class: "menu" },
+        item("Minhas categorias", `${state.cats.length} categorias. Crie, renomeie ou apague.`, openCategories)),
+      h("h3", { style: "font-size:17px" }, "Backup"),
       h("p", { class: "notice" }, n ? `Sua estante tem ${n} ${n === 1 ? "livro" : "livros"}. ` : "", last ? `Último backup: ${new Date(last).toLocaleDateString("pt-BR")}.` : "Nenhum backup feito ainda."),
       h("div", { class: "menu" },
         canShare ? item("Enviar backup", "Manda o arquivo para o Drive, e-mail, WhatsApp ou outro app.", async () => {
@@ -644,7 +1086,7 @@
             markDone(); toast("Backup enviado");
           } catch (e) { if (!e || e.name !== "AbortError") toast("Não foi possível compartilhar o arquivo."); }
         }, !n) : null,
-        item("Baixar backup (.json)", "Arquivo completo, com capas e anotações. Use para restaurar ou levar para outro aparelho.", async () => {
+        item("Baixar backup (.json)", "Arquivo completo, com capas, categorias, desapego e anotações. Use para restaurar ou levar para outro aparelho.", async () => {
           saveFile(await backupBlob(), `minha-estante-${stamp()}.json`); markDone();
         }, !n),
         item("Exportar planilha (.csv)", "Abre no Excel ou Google Planilhas. Não serve para restaurar.", () => saveFile(csvBlob(), `minha-estante-${stamp()}.csv`), !n),
@@ -655,6 +1097,11 @@
     try {
       const j = JSON.parse(await file.text());
       if (!j || j.app !== "minha-estante" || !Array.isArray(j.books)) throw new Error("formato");
+      if (Array.isArray(j.categories)) {
+        for (const c of j.categories) if (typeof c === "string" && c.trim() && !state.cats.some(x => fold(x) === fold(c))) state.cats.push(c.trim());
+        state.cats.sort(coll.compare);
+        await saveCats();
+      }
       const byId = new Map(state.books.map(b => [b.id, b]));
       let added = 0, updated = 0;
       for (const raw of j.books) {
@@ -666,6 +1113,7 @@
         if (!cur) { await store.put(b); added++; }
         else if ((b.updatedAt || "") > (cur.updatedAt || "")) { await store.put(b); updated++; }
       }
+      if (!ls.get("lastBackup")) ls.set("lastBackup", String(Date.now()));
       closeSheet();
       await reload();
       toast(`Backup restaurado: ${added} novo(s), ${updated} atualizado(s).`);
@@ -686,7 +1134,10 @@
   });
   $("importIn").addEventListener("change", e => { const f = e.target.files[0]; e.target.value = ""; if (f) importBackup(f); });
   $("addBtn").addEventListener("click", openAdd);
-  $("menuBtn").addEventListener("click", openBackup);
+  $("menuBtn").addEventListener("click", openMore);
+  $("filterBtn").addEventListener("click", openFilters);
+  $("tabEstante").addEventListener("click", () => { state.view = "estante"; render(); });
+  $("tabDesapego").addEventListener("click", () => { state.view = "desapego"; render(); });
   $("q").addEventListener("input", e => { state.q = e.target.value.trim(); render(); });
   $("sort").addEventListener("change", e => { state.sort = e.target.value; render(); });
 
