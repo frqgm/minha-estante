@@ -12,7 +12,8 @@ Biblioteca pessoal que roda no navegador. Aponte a câmera para o código de bar
 - **Empréstimos**: para quem e desde quando, prazo opcional de devolução, aviso dos livros fora há muito tempo e histórico.
 - **Escanear vários**: a câmera fica aberta, cada livro lido entra numa fila e no fim você revisa e salva tudo de uma vez.
 - **Diário de leitura e resumo do ano**: datas de início e fim (preenchidas ao mudar a situação), releituras, livros por mês e destaques do ano.
-- **Privacidade**: os livros ficam salvos só no navegador do aparelho (IndexedDB). Nada é enviado a servidor algum além da busca pelo ISBN.
+- **Privacidade**: os livros ficam salvos no navegador do aparelho (IndexedDB). Nada é enviado a servidor algum além da busca pelo ISBN, a não ser que você ative a nuvem.
+- **Nuvem (opcional)**: sincroniza os livros entre aparelhos usando um repositório **privado** seu no GitHub (arquivo `estante.json` e pasta `capas/`). A chave de acesso fica só no navegador de cada aparelho. Nunca use este repositório público para os dados.
 - **Backup**: exporte um arquivo `.json` (para restaurar ou levar a outro aparelho) ou uma planilha `.csv`.
 - **App no celular**: no navegador, use "Adicionar à tela inicial" para abrir como um app, inclusive sem internet.
 

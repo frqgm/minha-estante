@@ -122,13 +122,26 @@
         t.onabort = () => rej(t.error);
       });
     };
+    const getMeta = async k => { const r = await tx("meta", "readonly", s => s.get(k)); return r ? r.value : undefined; };
+    const setMeta = (k, value) => tx("meta", "readwrite", s => s.put({ key: k, value }));
+    // Toda alteração feita pelo usuário avisa a sincronização (quiet = escrita feita pela própria sincronização)
+    const changed = r => { try { onLocalChange(); } catch {} return r; };
     return {
       all: () => tx("books", "readonly", s => s.getAll()),
-      put: b => tx("books", "readwrite", s => s.put(b)),
-      putMany: list => tx("books", "readwrite", s => { list.forEach(b => s.put(b)); return null; }),
-      del: id => tx("books", "readwrite", s => s.delete(id)),
-      getMeta: async k => { const r = await tx("meta", "readonly", s => s.get(k)); return r ? r.value : undefined; },
-      setMeta: (k, value) => tx("meta", "readwrite", s => s.put({ key: k, value })),
+      put: (b, quiet) => tx("books", "readwrite", s => s.put(b)).then(r => quiet ? r : changed(r)),
+      putMany: (list, quiet) => tx("books", "readwrite", s => { list.forEach(b => s.put(b)); return null; }).then(r => quiet ? r : changed(r)),
+      del: async (id, quiet) => {
+        const r = await tx("books", "readwrite", s => s.delete(id));
+        if (!quiet) {
+          // Lembra que o livro foi apagado, para a exclusão chegar aos outros aparelhos
+          const d = (await getMeta("deleted")) || {};
+          d[id] = new Date().toISOString();
+          await setMeta("deleted", d);
+          changed();
+        }
+        return r;
+      },
+      getMeta, setMeta,
     };
   })();
   const ls = {
@@ -145,7 +158,9 @@
     state.loaded = true;
     render();
   }
-  async function saveCats() { try { await store.setMeta("categories", state.cats); } catch {} }
+  async function saveCats() {
+    try { await store.setMeta("categories", state.cats); await store.setMeta("categoriesAt", new Date().toISOString()); onLocalChange(); } catch {}
+  }
 
   // ---------- DOM ----------
   function h(tag, props, ...kids) {
@@ -840,14 +855,14 @@
       if (!newName || newName === oldName) return draw();
       if (state.cats.some(c => c !== oldName && fold(c) === fold(newName))) { toast("Já existe uma categoria com esse nome."); return draw(); }
       state.cats = state.cats.map(c => c === oldName ? newName : c);
-      const changed = state.books.filter(b => (b.categories || []).includes(oldName)).map(b => ({ ...b, categories: b.categories.map(c => c === oldName ? newName : c) }));
+      const changed = state.books.filter(b => (b.categories || []).includes(oldName)).map(b => ({ ...b, categories: b.categories.map(c => c === oldName ? newName : c), updatedAt: new Date().toISOString() }));
       if (sel("cat").delete(oldName)) sel("cat").add(newName);
       await saveCats(); if (changed.length) await store.putMany(changed);
       await reload(); draw(); toast("Categoria renomeada");
     }
     async function removeCat(name) {
       state.cats = state.cats.filter(c => c !== name);
-      const changed = state.books.filter(b => (b.categories || []).includes(name)).map(b => ({ ...b, categories: b.categories.filter(c => c !== name) }));
+      const changed = state.books.filter(b => (b.categories || []).includes(name)).map(b => ({ ...b, categories: b.categories.filter(c => c !== name), updatedAt: new Date().toISOString() }));
       sel("cat").delete(name);
       await saveCats(); if (changed.length) await store.putMany(changed);
       await reload(); draw(); toast(changed.length ? `Categoria apagada e tirada de ${changed.length} livro(s)` : "Categoria apagada");
@@ -1220,6 +1235,266 @@
       diary));
   }
 
+
+  // ---------- Sincronização pelo GitHub ----------
+  // Os livros ficam num arquivo estante.json de um repositório PRIVADO do usuário; capas tiradas
+  // com a câmera ficam em capas/. Cada aparelho guarda a chave de acesso só no próprio navegador.
+  const sync = { cfg: null, busy: false, again: false, timer: null, lastAt: null, error: null };
+  function loadSyncCfg() {
+    try { const j = JSON.parse(ls.get("syncCfg") || "null"); if (j && j.repo && j.token) return j; } catch {}
+    return null;
+  }
+  sync.cfg = loadSyncCfg();
+  sync.lastAt = +ls.get("syncLastAt") || null;
+
+  function onLocalChange() {
+    if (!sync.cfg) return;
+    clearTimeout(sync.timer);
+    sync.timer = setTimeout(() => runSync(), 2500);
+    drawSyncBadge();
+  }
+  function b64encodeText(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+  function b64decodeText(b64) {
+    const bin = atob(b64.replace(/\s/g, ""));
+    return new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0)));
+  }
+  class SyncError extends Error { constructor(msg, status) { super(msg); this.status = status; } }
+  async function gh(cfg, path, opts = {}) {
+    let r;
+    try {
+      r = await fetch(`https://api.github.com/repos/${cfg.repo}${path}`, {
+        method: opts.method || "GET", cache: "no-store",
+        headers: {
+          Authorization: `Bearer ${cfg.token}`,
+          Accept: opts.raw ? "application/vnd.github.raw+json" : "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+          ...(opts.body ? { "Content-Type": "application/json" } : {}),
+        },
+        body: opts.body ? JSON.stringify(opts.body) : undefined,
+      });
+    } catch { throw new SyncError("Sem conexão com o GitHub agora.", 0); }
+    if (r.status === 401) throw new SyncError("A chave de acesso foi recusada. Ela pode ter expirado ou sido apagada; gere outra e conecte de novo.", 401);
+    if (r.status === 403 && r.headers.get("x-ratelimit-remaining") === "0") throw new SyncError("O GitHub pediu uma pausa. Tente daqui a alguns minutos.", 403);
+    return r;
+  }
+  async function checkRepo(cfg) {
+    const r = await gh(cfg, "");
+    if (r.status === 404) throw new SyncError("Não encontrei esse repositório com essa chave. Confira o nome (usuário/repositório) e se a chave tem acesso a ele.", 404);
+    if (!r.ok) throw new SyncError(`O GitHub respondeu com erro ${r.status}.`, r.status);
+    const j = await r.json();
+    if (!j.private) throw new SyncError("Esse repositório é público: qualquer pessoa veria seus livros. Use um repositório privado.", 0);
+    if (j.permissions && j.permissions.push === false) throw new SyncError("A chave só tem permissão de leitura. Ela precisa de Contents: Read and write.", 0);
+    return j;
+  }
+  async function readRemote(cfg) {
+    const r = await gh(cfg, "/contents/estante.json");
+    if (r.status === 404) return { sha: null, data: null, text: null };
+    if (!r.ok) throw new SyncError(`Não consegui ler os dados no GitHub (erro ${r.status}).`, r.status);
+    const meta = await r.json();
+    let text;
+    if (meta.content && meta.encoding === "base64") text = b64decodeText(meta.content);
+    else {
+      const r2 = await gh(cfg, "/contents/estante.json", { raw: true });
+      if (!r2.ok) throw new SyncError(`Não consegui ler os dados no GitHub (erro ${r2.status}).`, r2.status);
+      text = await r2.text();
+    }
+    let data = null;
+    try { data = JSON.parse(text); } catch { throw new SyncError("O arquivo estante.json no GitHub está corrompido.", 0); }
+    return { sha: meta.sha, data, text };
+  }
+  async function putFile(cfg, path, base64, message, sha) {
+    const r = await gh(cfg, "/contents/" + path, { method: "PUT", body: { message, content: base64, ...(sha ? { sha } : {}) } });
+    if (r.status === 409 || r.status === 422) throw new SyncError("conflict", 409);
+    if (!r.ok) throw new SyncError(`Não consegui salvar no GitHub (erro ${r.status}).`, r.status);
+    return r.json();
+  }
+  async function downloadCover(cfg, path) {
+    const r = await gh(cfg, "/contents/" + path.split("/").map(encodeURIComponent).join("/"), { raw: true });
+    if (!r.ok) return null;
+    const blob = await r.blob();
+    return blobToDataUrl(new Blob([blob], { type: "image/jpeg" }));
+  }
+  // JSON com chaves em ordem fixa, para comparar o conteúdo sem depender da ordem dos campos
+  function stableJson(v) {
+    if (Array.isArray(v)) return "[" + v.map(stableJson).join(",") + "]";
+    if (v && typeof v === "object") return "{" + Object.keys(v).filter(k => v[k] !== undefined).sort().map(k => JSON.stringify(k) + ":" + stableJson(v[k])).join(",") + "}";
+    return JSON.stringify(v === undefined ? null : v);
+  }
+  const stripLocal = b => { const { coverData, coverBlob, ...rest } = b; return rest; };
+
+  function mergeBooks(localBooks, localDel, remote) {
+    const deleted = { ...((remote && remote.deleted) || {}) };
+    for (const [id, t] of Object.entries(localDel || {})) if (!deleted[id] || t > deleted[id]) deleted[id] = t;
+    const out = new Map();
+    for (const rb of (remote && remote.books) || []) out.set(rb.id, { ...rb });
+    for (const lb of localBooks) {
+      const rb = out.get(lb.id);
+      if (!rb || (lb.updatedAt || "") >= (rb.updatedAt || "")) out.set(lb.id, lb);
+      // A versão do GitHub é mais nova: aproveita a capa local se for a mesma foto
+      else out.set(lb.id, { ...rb, coverData: rb.coverFile && rb.coverFile === lb.coverFile ? lb.coverData : undefined });
+    }
+    for (const [id, t] of Object.entries(deleted)) { const b = out.get(id); if (b && (b.updatedAt || "") <= t) out.delete(id); }
+    return { books: [...out.values()], deleted };
+  }
+
+  async function runSync(opts = {}) {
+    const cfg = sync.cfg;
+    if (!cfg) return;
+    if (sync.busy) { sync.again = true; return; }
+    sync.busy = true; sync.error = null; drawSyncBadge();
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try { await syncOnce(cfg); break; }
+        catch (e) { if (e.status === 409 && attempt < 2) continue; throw e; }
+      }
+      sync.lastAt = Date.now(); ls.set("syncLastAt", String(sync.lastAt));
+      if (opts.toast) toast("Estante sincronizada");
+    } catch (e) {
+      sync.error = e.message === "conflict" ? "Outro aparelho salvou ao mesmo tempo. Tente de novo." : (e.message || "Erro ao sincronizar.");
+      if (opts.toast) toast(sync.error);
+    } finally {
+      sync.busy = false; drawSyncBadge(); refreshSyncSheet();
+      if (sync.again) { sync.again = false; runSync(); }
+    }
+  }
+
+  async function syncOnce(cfg) {
+    const [localBooks, localDel, localCats, localCatsAt] = await Promise.all([
+      store.all(), store.getMeta("deleted"), store.getMeta("categories"), store.getMeta("categoriesAt")]);
+    const remote = await readRemote(cfg);
+    const rd = remote.data;
+    const merged = mergeBooks(localBooks, localDel, rd);
+    const now = new Date().toISOString();
+
+    // Capas antigas guardadas como imagem binária passam para texto
+    for (const b of merged.books) if (!b.coverData && b.coverBlob instanceof Blob) { b.coverData = await blobToDataUrl(b.coverBlob).catch(() => undefined); delete b.coverBlob; }
+    // Envia capas novas (tiradas neste aparelho)
+    for (const b of merged.books) {
+      if (b.coverData && !b.coverFile) {
+        const path = `capas/${b.id}-${Date.now().toString(36)}.jpg`;
+        await putFile(cfg, path, b.coverData.split(",")[1], `Capa: ${b.title}`.slice(0, 120));
+        b.coverFile = path; b.updatedAt = now;
+      }
+    }
+    // Baixa capas que vieram de outro aparelho
+    for (const b of merged.books) {
+      if (b.coverFile && !b.coverData) { const d = await downloadCover(cfg, b.coverFile).catch(() => null); if (d) b.coverData = d; }
+    }
+
+    // Categorias: vale a lista alterada por último
+    let cats = Array.isArray(localCats) ? localCats : state.cats, catsAt = localCatsAt || "";
+    if (rd && Array.isArray(rd.categories) && (rd.categoriesAt || "") > catsAt) { cats = rd.categories; catsAt = rd.categoriesAt; }
+
+    // Grava neste aparelho
+    const keep = new Set(merged.books.map(b => b.id));
+    for (const b of localBooks) if (!keep.has(b.id)) await store.del(b.id, true);
+    const toWrite = merged.books.map(b => { const c = { ...b }; if (c.coverData === undefined) delete c.coverData; delete c.coverBlob; return c; });
+    if (toWrite.length) await store.putMany(toWrite, true);
+    await store.setMeta("deleted", merged.deleted);
+    await store.setMeta("categories", cats);
+    if (catsAt) await store.setMeta("categoriesAt", catsAt);
+
+    // Grava no GitHub se algo mudou
+    const payload = {
+      app: "minha-estante", version: 3, categories: cats, categoriesAt: catsAt || null, deleted: merged.deleted,
+      books: merged.books.map(stripLocal).sort((a, b) => (a.addedAt || "").localeCompare(b.addedAt || "") || a.id.localeCompare(b.id)),
+    };
+    const sameAsRemote = rd && stableJson({ ...rd, updatedAt: null }) === stableJson({ ...payload, updatedAt: null });
+    if (!sameAsRemote) {
+      payload.updatedAt = now;
+      const device = (navigator.userAgentData && navigator.userAgentData.platform) || (/iPhone|iPad/.test(navigator.userAgent) ? "iPhone/iPad" : /Android/.test(navigator.userAgent) ? "Android" : "computador");
+      await putFile(cfg, "estante.json", b64encodeText(JSON.stringify(payload, null, 1)), `Estante atualizada (${payload.books.length} livros, ${device})`, remote.sha);
+    }
+    await reload();
+  }
+
+  function syncAgo() {
+    if (!sync.lastAt) return "ainda não sincronizada";
+    const min = Math.round((Date.now() - sync.lastAt) / 60000);
+    return min < 1 ? "sincronizada agora" : min < 60 ? `sincronizada há ${min} min` : `sincronizada às ${new Date(sync.lastAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
+  }
+  function drawSyncBadge() {
+    const btn = $("syncBtn");
+    if (!btn) return;
+    btn.hidden = !sync.cfg;
+    if (!sync.cfg) return;
+    const label = sync.busy ? "Sincronizando…" : sync.error ? "Erro ao sincronizar" : sync.timer && !sync.lastAt ? "Pendente" : "Nuvem";
+    btn.className = "btn sync-btn" + (sync.busy ? " busy" : sync.error ? " err" : "");
+    btn.querySelector(".lbl").textContent = label;
+    btn.title = sync.error || syncAgo();
+  }
+  let syncSheetRefresh = null;
+  function refreshSyncSheet() { if (syncSheetRefresh && sheet.open) syncSheetRefresh(); }
+
+  function openSync() {
+    if (sync.cfg) {
+      const status = h("p", { class: "notice" });
+      const draw = () => {
+        status.className = "notice" + (sync.error ? " err" : "");
+        status.textContent = sync.busy ? "Sincronizando…" : sync.error ? sync.error : `Conectado a ${sync.cfg.repo}. Estante ${syncAgo()}.`;
+      };
+      syncSheetRefresh = draw; draw();
+      let confirmRow = null;
+      const off = h("button", { class: "btn ghost danger", onclick: () => {
+        if (confirmRow) return;
+        confirmRow = h("div", { class: "confirm" }, "Desconectar este aparelho? Os livros continuam aqui e no GitHub.",
+          h("button", { class: "btn danger", onclick: () => { ls.set("syncCfg", ""); sync.cfg = null; sync.error = null; drawSyncBadge(); closeSheet(); toast("Aparelho desconectado da nuvem"); } }, "Desconectar"),
+          h("button", { class: "btn ghost", onclick: () => { confirmRow.remove(); confirmRow = null; } }, "Cancelar"));
+        off.after(confirmRow);
+      } }, "Desconectar este aparelho");
+      showSheet(head("Nuvem (GitHub)"), status,
+        h("p", { class: "hint" }, "A estante sincroniza sozinha quando você abre o app, depois de cada alteração e quando volta para ele. Se dois aparelhos mudarem o mesmo livro, vale a alteração mais recente."),
+        h("div", { class: "row" }, h("button", { class: "btn primary", onclick: () => runSync({ toast: true }) }, "Sincronizar agora"), off),
+        h("p", { class: "hint" }, "Para conectar outro aparelho, abra o site nele, vá em Mais → Nuvem e use o mesmo repositório e uma chave de acesso (pode ser a mesma ou outra)."));
+      return;
+    }
+    syncSheetRefresh = null;
+    const repoIn = h("input", { class: "f", id: "s-repo", placeholder: "seu-usuario/minha-estante-dados", autocomplete: "off", autocapitalize: "off", spellcheck: false });
+    const tokIn = h("input", { class: "f", id: "s-token", type: "password", placeholder: "github_pat_…", autocomplete: "off", autocapitalize: "off", spellcheck: false });
+    const err = h("div", { class: "notice err", hidden: true });
+    const go = h("button", { class: "btn primary", onclick: async () => {
+      const repo = repoIn.value.trim().replace(/^https?:\/\/github\.com\//, "").replace(/\.git$/, "").replace(/\/$/, "");
+      const token = tokIn.value.trim();
+      err.hidden = true;
+      if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) { err.textContent = "Escreva o repositório no formato usuario/nome."; err.hidden = false; return; }
+      if (!token) { err.textContent = "Cole a chave de acesso."; err.hidden = false; return; }
+      go.disabled = true; go.textContent = "Conectando…";
+      try {
+        await checkRepo({ repo, token });
+        sync.cfg = { repo, token };
+        ls.set("syncCfg", JSON.stringify(sync.cfg));
+        await runSync();
+        if (sync.error) throw new Error(sync.error);
+        drawSyncBadge(); closeSheet();
+        toast(`Conectado. ${state.books.length} ${state.books.length === 1 ? "livro sincronizado" : "livros sincronizados"}.`);
+      } catch (e) {
+        if (!sync.lastAt) { sync.cfg = null; ls.set("syncCfg", ""); }
+        drawSyncBadge();
+        err.textContent = e.message || "Não foi possível conectar."; err.hidden = false;
+        go.disabled = false; go.textContent = "Conectar";
+      }
+    } }, "Conectar");
+    const step = (n, ...kids) => h("li", {}, ...kids);
+    showSheet(head("Sincronizar entre aparelhos"),
+      h("p", { class: "hint" }, "Seus livros ficam guardados num repositório privado do seu GitHub. Só você tem acesso. Faça isto uma vez:"),
+      h("ol", { class: "steps" },
+        step(1, "Crie um repositório ", h("strong", {}, "privado"), " chamado ", h("code", {}, "minha-estante-dados"), " em ",
+          h("a", { href: "https://github.com/new", target: "_blank", rel: "noopener" }, "github.com/new"), ". Marque Private."),
+        step(2, "Crie uma chave de acesso em ",
+          h("a", { href: "https://github.com/settings/personal-access-tokens/new", target: "_blank", rel: "noopener" }, "github.com/settings/personal-access-tokens/new"),
+          ": em Repository access escolha Only select repositories e marque minha-estante-dados; em Permissions → Repository permissions, deixe Contents como Read and write. Gere e copie a chave."),
+        step(3, "Cole abaixo e toque em Conectar. Repita só o passo 3 em cada aparelho.")),
+      h("label", { class: "l", for: "s-repo" }, "Repositório privado", repoIn),
+      h("label", { class: "l", for: "s-token" }, "Chave de acesso", tokIn),
+      h("p", { class: "hint" }, "A chave fica guardada só neste navegador e não vai para o site público. Não mande a chave para ninguém. Se o livro já existir aqui e no GitHub, as duas listas são juntadas, nada é apagado."),
+      err, h("div", { class: "row" }, go));
+  }
+
   // ---------- Formulário ----------
   function openForm(b, src) {
     const isNew = !b.id;
@@ -1409,6 +1684,7 @@
         ...lent, loans, startedAt, finishedAt, pastReads: st.pastReads,
         sale: saleRec,
         coverUrl: b.coverUrl || null,
+        coverFile: st.coverData ? null : (b.coverFile || null),
         // A capa fica guardada como texto (data URL): o Safari do iPhone falha ao guardar imagens binárias,
         // principalmente com o app na tela inicial.
         coverData: st.coverData || b.coverData || (b.coverBlob instanceof Blob ? await blobToDataUrl(b.coverBlob).catch(() => null) : null),
@@ -1573,6 +1849,7 @@
     const markDone = () => { ls.set("lastBackup", String(Date.now())); renderBackupNag(); };
     showSheet(head("Mais opções"),
       h("div", { class: "menu" },
+        item("Nuvem (sincronizar aparelhos)", sync.cfg ? `Conectado a ${sync.cfg.repo}. Estante ${syncAgo()}.` : "Veja seus livros em mais de um aparelho, guardados num repositório privado do seu GitHub.", openSync),
         item("Empréstimos", (() => { const n = currentLoans().length; return n ? `${n} ${n === 1 ? "livro emprestado" : "livros emprestados"} agora. Veja há quanto tempo e o histórico.` : "Nenhum livro emprestado agora. Veja o histórico."; })(), openLoans),
         item("Escanear vários livros", "Cadastre uma pilha de livros de uma vez, sem parar a câmera.", openBatch),
         item("Minhas categorias", `${state.cats.length} categorias. Crie, renomeie ou apague.`, openCategories)),
@@ -1654,6 +1931,13 @@
   $("groupBy").addEventListener("change", e => { state.groupBy = e.target.value; ls.set("groupBy", state.groupBy); render(); });
   $("viewSpines").addEventListener("click", () => { state.mode = "spines"; ls.set("mode", "spines"); render(); });
   $("viewCovers").addEventListener("click", () => { state.mode = "covers"; ls.set("mode", "covers"); render(); });
+
+  $("syncBtn").addEventListener("click", openSync);
+  drawSyncBadge();
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && sync.cfg && (!sync.lastAt || Date.now() - sync.lastAt > 30000)) runSync();
+  });
+  if (sync.cfg) setTimeout(() => runSync(), 300);
 
   if ("serviceWorker" in navigator && location.protocol === "https:") {
     navigator.serviceWorker.register("sw.js").catch(() => {});
