@@ -205,7 +205,12 @@
   const fmtIsbn = s => s && s.length === 13 ? `${s.slice(0, 3)}-${s.slice(3, 12)}-${s[12]}` : (s || "");
 
   // ---------- Imagens e leitura do código ----------
-  async function loadBitmap(file) {
+  // Fotos de celular podem ter 12–50 megapixels. Pedimos ao navegador para já decodificar reduzido
+  // (onde ele suporta), para não estourar a memória do aparelho.
+  async function loadBitmap(file, maxSide) {
+    if (maxSide && typeof createImageBitmap === "function") {
+      try { return await createImageBitmap(file, { imageOrientation: "from-image", resizeWidth: maxSide, resizeQuality: "high" }); } catch {}
+    }
     try { return await createImageBitmap(file, { imageOrientation: "from-image" }); }
     catch {
       const url = URL.createObjectURL(file);
@@ -226,7 +231,7 @@
     ctx.drawImage(src, -w / 2, -hh / 2, w, hh);
     return c;
   }
-  const canvasToBlob = (c, q = 0.85) => new Promise(r => c.toBlob(r, "image/jpeg", q));
+  const freeBitmap = bmp => { try { bmp && bmp.close && bmp.close(); } catch {} };
 
   async function makeDetector() {
     if (!("BarcodeDetector" in window)) return null;
@@ -415,6 +420,7 @@
   // ---------- Capas ----------
   const blobUrls = new Map();
   function coverSrc(b) {
+    if (typeof b.coverData === "string" && b.coverData.startsWith("data:image/")) return b.coverData;
     if (b.coverBlob instanceof Blob) {
       const cached = blobUrls.get(b.id);
       if (cached && cached.blob === b.coverBlob) return cached.url;
@@ -893,8 +899,9 @@
     if (!file) return;
     showSheet(head("Lendo o código…"), h("div", { class: "progress" }, h("span", { class: "spin" }), "Procurando o código de barras na foto"));
     let bmp;
-    try { bmp = await loadBitmap(file); } catch { return showAddError("Não consegui abrir essa imagem. Tente outra foto."); }
+    try { bmp = await loadBitmap(file, 2400); } catch { return showAddError("Não consegui abrir essa imagem. Tente outra foto."); }
     const isbn = await decodeFromPhoto(bmp);
+    freeBitmap(bmp);
     if (!sheet.open) return;
     if (isbn) startLookup(isbn);
     else showAddError("Não encontrei o código de barras nessa foto. Chegue mais perto, evite reflexo, ou digite o ISBN que aparece abaixo das barras.");
@@ -1216,7 +1223,7 @@
   // ---------- Formulário ----------
   function openForm(b, src) {
     const isNew = !b.id;
-    const st = { rating: b.rating || 0, coverBlob: null, cats: new Set(b.categories || []), pastReads: (b.pastReads || []).slice() };
+    const st = { rating: b.rating || 0, coverData: null, cats: new Set(b.categories || []), pastReads: (b.pastReads || []).slice() };
     const fld = (id, label, val, opts = {}) => {
       const el = opts.area ? h("textarea", { class: "f", id: "f-" + id }) : h("input", { class: "f", id: "f-" + id, type: opts.type || "text", inputMode: opts.mode, placeholder: opts.ph || "" });
       el.value = val == null ? "" : val;
@@ -1256,9 +1263,9 @@
     const coverBox = h("div", {}, coverEl(b, true));
     const coverBtn = h("button", { class: "btn", type: "button", style: "width:110px;font-size:13px;padding:8px",
       onclick: () => { coverTarget = setCover; $("coverIn").click(); } }, "Foto da capa");
-    function setCover(blob) {
-      st.coverBlob = blob;
-      coverBox.replaceChildren(h("div", { class: "cover" }, h("img", { src: URL.createObjectURL(blob), alt: "" })));
+    function setCover(dataUrl) {
+      st.coverData = dataUrl;
+      coverBox.replaceChildren(h("div", { class: "cover" }, h("img", { src: dataUrl, alt: "" })));
     }
 
     // Empréstimo
@@ -1349,7 +1356,7 @@
       set("title", d.title); set("subtitle", d.subtitle); set("authors", d.authors); set("publisher", d.publisher); set("year", d.year);
       set("pages", d.pages); set("language", d.language); set("genres", d.genres); set("synopsis", d.synopsis);
       if (!st.cats.size && d.categories.length) { d.categories.forEach(c => st.cats.add(c)); drawCats(); filled++; }
-      if (!b.coverUrl && !b.coverBlob && !st.coverBlob && d.coverUrl) { b = { ...b, coverUrl: d.coverUrl }; coverBox.replaceChildren(coverEl(b, true)); filled++; }
+      if (!b.coverUrl && !b.coverData && !b.coverBlob && !st.coverData && d.coverUrl) { b = { ...b, coverUrl: d.coverUrl }; coverBox.replaceChildren(coverEl(b, true)); filled++; }
       toast(filled ? `${filled} campo(s) preenchido(s). Salve para manter.` : "Nada novo para preencher.");
     } }, "Completar pela internet") : null;
 
@@ -1401,7 +1408,10 @@
         location: val("location") || null, notes: val("notes") || null,
         ...lent, loans, startedAt, finishedAt, pastReads: st.pastReads,
         sale: saleRec,
-        coverUrl: b.coverUrl || null, coverBlob: st.coverBlob || b.coverBlob || null,
+        coverUrl: b.coverUrl || null,
+        // A capa fica guardada como texto (data URL): o Safari do iPhone falha ao guardar imagens binárias,
+        // principalmente com o app na tela inicial.
+        coverData: st.coverData || b.coverData || (b.coverBlob instanceof Blob ? await blobToDataUrl(b.coverBlob).catch(() => null) : null),
         addedAt: b.addedAt || now, updatedAt: now,
       };
       try {
@@ -1413,8 +1423,11 @@
         toast(saleRec && saleRec.status === "concluido" && !wasDone ? "Desapego concluído. O livro saiu da estante e fica no histórico."
           : saleRec && !b.sale ? "Livro colocado no desapego"
           : isNew ? "Livro adicionado à estante" : "Alterações salvas");
-      } catch {
-        fail("Não foi possível salvar. Verifique se o navegador não está em modo anônimo e se há espaço no aparelho.");
+      } catch (e) {
+        const quota = e && (e.name === "QuotaExceededError" || /quota/i.test(e.message || ""));
+        fail(quota
+          ? "O navegador não deixou guardar mais dados neste aparelho. Libere espaço ou apague livros que não usa e tente de novo."
+          : `Não foi possível salvar (${(e && e.name) || "erro desconhecido"}). Se estiver em uma aba anônima, abra o site numa aba normal.`);
       }
     }
 
@@ -1508,7 +1521,6 @@
 
   // ---------- Mais: backup e categorias ----------
   const blobToDataUrl = blob => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(r.error); r.readAsDataURL(blob); });
-  const dataUrlToBlob = async u => (await fetch(u)).blob();
   const stamp = () => new Date().toISOString().slice(0, 10);
   function saveFile(blob, filename) {
     const url = URL.createObjectURL(blob);
@@ -1520,7 +1532,7 @@
     const books = [];
     for (const b of state.books) {
       const { coverBlob, ...rest } = b;
-      books.push(coverBlob instanceof Blob ? { ...rest, coverData: await blobToDataUrl(coverBlob) } : rest);
+      books.push(!rest.coverData && coverBlob instanceof Blob ? { ...rest, coverData: await blobToDataUrl(coverBlob) } : rest);
     }
     return new Blob([JSON.stringify({ app: "minha-estante", version: 2, exportedAt: new Date().toISOString(), categories: state.cats, books }, null, 1)], { type: "application/json" });
   }
@@ -1594,8 +1606,9 @@
       let added = 0, updated = 0;
       for (const raw of j.books) {
         if (!raw || !raw.id || !raw.title) continue;
-        const { coverData, ...b } = raw;
-        if (typeof coverData === "string" && coverData.startsWith("data:image/")) b.coverBlob = await dataUrlToBlob(coverData);
+        const b = { ...raw };
+        delete b.coverBlob;
+        if (!(typeof b.coverData === "string" && b.coverData.startsWith("data:image/"))) delete b.coverData;
         if (b.coverUrl && !/^https:\/\//.test(b.coverUrl)) b.coverUrl = null;
         const cur = byId.get(b.id);
         if (!cur) { await store.put(b); added++; }
@@ -1617,8 +1630,15 @@
   $("coverIn").addEventListener("change", async e => {
     const f = e.target.files[0]; e.target.value = "";
     if (!f || !coverTarget) return;
-    try { coverTarget(await canvasToBlob(drawScaled(await loadBitmap(f), 700), 0.82)); }
-    catch { toast("Não consegui abrir essa imagem."); }
+    let bmp = null;
+    try {
+      bmp = await loadBitmap(f, 900);
+      const c = drawScaled(bmp, 600);
+      freeBitmap(bmp); bmp = null;
+      coverTarget(c.toDataURL("image/jpeg", 0.8));
+      c.width = c.height = 0;
+    } catch { toast("Não consegui abrir essa foto. Tente de novo ou escolha outra."); }
+    finally { freeBitmap(bmp); }
   });
   $("importIn").addEventListener("change", e => { const f = e.target.files[0]; e.target.value = ""; if (f) importBackup(f); });
   $("addBtn").addEventListener("click", openAdd);
